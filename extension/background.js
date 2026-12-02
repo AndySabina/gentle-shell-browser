@@ -62,6 +62,13 @@ const saveRule = (site, category, decision) => updateRules((rules) => withRule(r
 /** @param {string} [site] one site, or every saved decision when missing */
 const clearRules = (site) => updateRules((rules) => (site === undefined ? {} : withoutSite(rules, site)));
 
+/**
+ * Whether a tab is incognito: there saved decisions apply, but none is offered
+ * to save. A tab that cannot be read counts as incognito.
+ * @param {number} tabId
+ */
+const incognitoTab = async (tabId) => (await chrome.tabs.get(tabId).catch(() => undefined))?.incognito !== false;
+
 /** @type {{state: "unknown" | "ok" | "helper-missing" | "invalid", error?: string}} */
 let helper = { state: "unknown" };
 
@@ -101,6 +108,7 @@ const guard = new NavGuard({
 	waiting: (tabId) => overlay.move(tabId, null, null, WAITING_LABEL).catch(() => {}),
 	// New tabs are held, admitted or evicted by the opener's session group.
 	opened: (opener) => sessions.openedFor(opener),
+	incognito: incognitoTab,
 });
 // One action at a time across all sessions. Each call brings its session's
 // group check and approval route; without one, nothing is a member and nothing is approved.
@@ -115,6 +123,7 @@ const actions = new Actions({
 	saveRule,
 	// Uploads into a chat on the watch allow list go ahead without asking; the list is the watch's own.
 	allowList: () => watch.allowList(),
+	incognito: incognitoTab,
 });
 
 let running = 0;
@@ -161,7 +170,19 @@ function connectionFor(session) {
 		createSocket: (url) => new WebSocket(url),
 		version: VERSION,
 		build: () => BUILD,
-		handlers: sessionHandlers(sessions, session, { actions, cdp, settings: policySettings, setLevel, clearRules, reload, watch, version: VERSION, tracked }),
+		handlers: sessionHandlers(sessions, session, {
+			actions,
+			cdp,
+			settings: policySettings,
+			setLevel,
+			clearRules,
+			reload,
+			watch,
+			version: VERSION,
+			tracked,
+			// "Allow in Incognito" in chrome://extensions: only the user can turn it on.
+			incognitoAllowed: () => chrome.extension.isAllowedIncognitoAccess(),
+		}),
 		onState: (state) => {
 			// Without its Gentle Shell nobody controls this session's tabs: stop its
 			// actions (other sessions' go on), or just remove the cursor and the debugger from them.

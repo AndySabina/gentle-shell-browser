@@ -27,3 +27,7 @@ test("the extension may talk to the native host and has a fixed id from its key"
 	assert.equal(typeof manifest.key, "string");
 	assert.equal(extensionIdFromKey(manifest.key), EXTENSION_ID);
 });
+
+test("incognito tabs share the extension's one worker (incognito: spanning)", () => {
+	assert.equal(manifest.incognito, "spanning");
+});

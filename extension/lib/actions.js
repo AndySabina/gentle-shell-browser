@@ -6,7 +6,8 @@
 // route and owner (`ActionScope`), so STOP can end one session's actions only.
 // Every acting step goes through the permission mode the user chose (policy.js):
 // it may wait for the user's approval in Gentle Shell, where in remember mode
-// the user can save the decision for that site and kind of step. The agent's
+// the user can save the decision for that site and kind of step, except in an
+// incognito tab, where saved decisions still apply but none is offered. The agent's
 // `risky: true` can only add an approval; it can never make a step less risky.
 // Uploads have their own rule instead of the mode: they always ask, in every
 // mode and with nothing to remember, unless the tab shows a WhatsApp Web chat
@@ -82,8 +83,10 @@ const oneFile = (what, count) => `${what} takes one file, but ${count} were give
  *   inGroup: (tabId: number) => Promise<boolean>,
  *   saveRule?: SaveRule,
  *   allowList?: () => Promise<string[]>,
+ *   incognito?: (tabId: number) => Promise<boolean>,
  * }} ActionsDeps `saveRule` stores a decision the user chose to remember; `allowList` is the
- *   WhatsApp watch allow list (uploads into those chats do not ask)
+ *   WhatsApp watch allow list (uploads into those chats do not ask); `incognito` says whether
+ *   a tab is incognito, where no decision is offered to save (default: never)
  */
 
 /**
@@ -298,6 +301,7 @@ export class Actions {
 		this.inGroup = deps.inGroup;
 		this.saveRule = deps.saveRule;
 		this.allowList = deps.allowList ?? (async () => []);
+		this.incognito = deps.incognito ?? (async () => false);
 		/** @type {Set<Run>} actions running or waiting their turn */
 		this.runs = new Set();
 		/** @type {Promise<void>} settles when the action before the newest one ended */
@@ -595,13 +599,18 @@ export class Actions {
 	 * browser_act open: asks before the tab exists, creates it empty with
 	 * `createTab`, then loads `url` in it under the navigation guard.
 	 * @param {string} url validated http(s) URL
-	 * @param {() => Promise<{tabId: number, groupId: number}>} createTab
-	 * @param {{risky?: unknown} & ActionScope} [options] `risky: true` from the agent asks even over a saved allow
+	 * @param {() => Promise<{tabId: number, groupId: number, incognito?: true}>} createTab
+	 * @param {{risky?: unknown, incognito?: unknown} & ActionScope} [options] `risky: true` from the agent asks even over a saved allow;
+	 *   `incognito: true` asks for a new incognito tab, with no offer to save the decision
 	 */
 	open(url, createTab, options = {}) {
-		const { risky, ...scope } = options;
+		const { risky, incognito, ...scope } = options;
+		const hidden = incognito === true;
+		const request = hidden
+			? { kind: /** @type {const} */ ("open"), title: `open ${url} in a new incognito tab`, detail: "Open a new incognito tab in the Gentle Shell incognito group.", url }
+			: { kind: /** @type {const} */ ("open"), title: `open ${url} in a new tab`, detail: "Open a new tab in the Gentle Shell group.", url };
 		return this.exclusive(async (run) => {
-			await this.checkNavigation(run, undefined, { kind: "open", title: `open ${url} in a new tab`, detail: "Open a new tab in the Gentle Shell group.", url }, undefined, risky);
+			await this.checkNavigation(run, undefined, request, undefined, risky, hidden);
 			const opened = await this.step(run, createTab());
 			run.tabs.add(opened.tabId);
 			await this.step(run, this.overlay.move(opened.tabId, null, null, `Open · ${hostOf(url)}`).catch(() => {}));
@@ -776,17 +785,19 @@ export class Actions {
 	 * @param {Omit<ApprovalRequest, "reason" | "level">} request
 	 * @param {string} [label] the cursor label to restore afterwards
 	 * @param {unknown} [agentRisky] `true` when the agent marked the step as sensitive
+	 * @param {boolean} [incognito] the page opens in a new incognito tab (open has no tab yet)
 	 */
-	async checkNavigation(run, tabId, request, label, agentRisky) {
+	async checkNavigation(run, tabId, request, label, agentRisky, incognito) {
 		const settings = await this.step(run, this.settings());
 		const step = stepCategory({ kind: "navigate", pageUrl: request.url, riskyDomains: settings.riskyDomains });
-		await this.decide(run, tabId, request, step, settings, agentRisky, label === undefined ? undefined : { x: null, y: null, label });
+		await this.decide(run, tabId, request, step, settings, agentRisky, label === undefined ? undefined : { x: null, y: null, label }, incognito);
 	}
 
 	/**
 	 * Goes ahead, refuses (a saved deny) or asks, as decideStep says for the
 	 * step's site and category. In remember mode the request offers to save
-	 * the answer for that site and category.
+	 * the answer for that site and category, unless the tab is incognito:
+	 * saved decisions apply there, but incognito leaves no new ones behind.
 	 * @param {Run} run
 	 * @param {number | undefined} tabId
 	 * @param {Omit<ApprovalRequest, "reason" | "level">} request
@@ -794,8 +805,9 @@ export class Actions {
 	 * @param {Settings} settings
 	 * @param {unknown} agentRisky
 	 * @param {{x: number | null, y: number | null, rect?: Rect, label: string}} [at]
+	 * @param {boolean} [incognito] known without asking (open); otherwise the tab's kind decides
 	 */
-	async decide(run, tabId, request, step, { level, rules }, agentRisky, at) {
+	async decide(run, tabId, request, step, { level, rules }, agentRisky, at, incognito) {
 		const mode = normalizeMode(level);
 		const site = siteOf(request.url);
 		// Content that could not be read is never covered by a saved allow.
@@ -804,8 +816,18 @@ export class Actions {
 			if (verdict.allow) return;
 			throw new Error(`${NOT_APPROVED} ${request.title} (${verdict.reason}). Do not retry this step unless the user asks.`);
 		}
-		const remember = mode === "remember" && site ? { remember: { site, category: step.category } } : {};
+		const offer = mode === "remember" && site && !(incognito ?? (tabId !== undefined && (await this.isIncognito(run, tabId))));
+		const remember = offer ? { remember: { site, category: step.category } } : {};
 		await this.ask(run, tabId, { ...request, reason: verdict.reason, level: mode, ...remember }, at);
+	}
+
+	/**
+	 * Whether the tab is incognito; one whose kind cannot be read counts as incognito.
+	 * @param {Run} run
+	 * @param {number} tabId
+	 */
+	isIncognito(run, tabId) {
+		return this.step(run, Promise.resolve().then(() => this.incognito(tabId)).then((value) => value !== false, () => true));
 	}
 
 	/**
