@@ -166,6 +166,8 @@ export function actRequest(params: ActParams): { method: string; params: Record<
 	if (!ACTIONS.includes(params.action)) throw new Error(`browser_act action must be one of: ${ACTIONS.join(", ")}.`);
 	const need = missing(params);
 	if (need) throw new Error(`browser_act "${params.action}" needs ${need}.`);
+	// Silently dropped, the agent would think a normal tab is private.
+	if (params.incognito === true && params.action !== "open") throw new Error(`browser_act "${params.action}" does not take incognito; use "open" with incognito: true.`);
 	const sent: Record<string, unknown> = {};
 	for (const field of FIELDS[params.action]) if (params[field] !== undefined) sent[field] = params[field];
 	if (params.action === "back" || params.action === "forward" || params.action === "reload") return { method: "navigate", params: { ...sent, action: params.action } };

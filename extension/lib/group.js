@@ -320,6 +320,9 @@ export class SessionGroups {
 	 * @param {number} tabId
 	 */
 	async hold(tabId) {
+		// Both at once, before any wait: neither group may accept the tab meanwhile.
+		this.normal.held.add(tabId);
+		this.incognito.held.add(tabId);
 		await this.normal.hold(tabId);
 		await this.incognito.hold(tabId);
 	}

@@ -632,10 +632,10 @@ test("browser_act takes an optional boolean incognito, forwarded only for open",
 		[{ action: "open", url: "https://example.com/", incognito: false }, "open", { url: "https://example.com/", incognito: false }],
 		[{ action: "open", url: "https://example.com/" }, "open", { url: "https://example.com/" }],
 		[{ action: "open", url: "https://example.com/", incognito: true, risky: true }, "open", { url: "https://example.com/", risky: true, incognito: true }],
-		// Every other action keeps the tab's own kind: the flag is not sent.
-		[{ action: "navigate", tabId: 5, url: "https://example.org/", incognito: true }, "navigate", { tabId: 5, url: "https://example.org/" }],
-		[{ action: "click", tabId: 5, ref: "e1", incognito: true }, "click", { tabId: 5, ref: "e1" }],
-		[{ action: "reload", tabId: 5, incognito: true }, "navigate", { tabId: 5, action: "reload" }],
+		// Every other action keeps the tab's own kind: false changes nothing and is not sent.
+		[{ action: "navigate", tabId: 5, url: "https://example.org/", incognito: false }, "navigate", { tabId: 5, url: "https://example.org/" }],
+		[{ action: "click", tabId: 5, ref: "e1", incognito: false }, "click", { tabId: 5, ref: "e1" }],
+		[{ action: "reload", tabId: 5, incognito: false }, "navigate", { tabId: 5, action: "reload" }],
 	];
 	for (const [params, method, sent] of cases) {
 		const { calls, run } = setup(answer());
@@ -663,4 +663,16 @@ test("browser_tabs marks incognito tabs, after (active)", async () => {
 	assert.deepEqual(result.content, [
 		{ type: "text", text: '[5] "Inbox" https://mail.test/ (active)\n[7] "Bank" https://bank.test/ (active) (incognito)\n[8] "Docs" https://docs.test/ (incognito)' },
 	]);
+});
+
+test("incognito: true on any action but open is refused before anything reaches Chrome", async () => {
+	for (const params of [
+		{ action: "navigate", tabId: 5, url: "https://example.org/", incognito: true },
+		{ action: "click", tabId: 5, ref: "e1", incognito: true },
+		{ action: "reload", tabId: 5, incognito: true },
+	]) {
+		const { calls, run } = setup(answer());
+		await assert.rejects(run("browser_act", params), { message: `browser_act "${params.action}" does not take incognito; use "open" with incognito: true.` }, params.action);
+		assert.deepEqual(calls, [], params.action);
+	}
 });

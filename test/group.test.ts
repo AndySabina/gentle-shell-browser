@@ -493,3 +493,18 @@ test("ending a session renames both of its groups as ended and forgets them", as
 	assert.equal(chrome.groups.find((g) => g.id === hidden.groupId)!.title, "Gentle · alpha · incognito (ended)");
 	assert.deepEqual(chrome.storage, { groups: {}, incognitoGroups: {} });
 });
+
+test("a tab being held is out of both groups before Chrome answers anything", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	const hidden = await groups.openTab("about:blank", { incognito: true });
+	const windowId = chrome.tabs.find((t) => t.id === hidden.tabId)!.windowId;
+	chrome.addTab({ windowId, groupId: hidden.groupId, url: "https://popup.test/" });
+	const opened = chrome.tabs.at(-1)!.id;
+	const holding = groups.hold(opened);
+	assert.equal(groups.normal.isHeld(opened), true);
+	assert.equal(groups.incognito.isHeld(opened), true);
+	assert.equal(await groups.contains(opened), false);
+	await holding;
+	assert.equal(chrome.tabs.find((t) => t.id === opened)!.groupId, -1);
+});
