@@ -359,6 +359,12 @@ export function registerBrowserTools(
 				await cancel().catch(() => {});
 				throw new Error(`${error.message}. Chrome cancelled the step; do not retry it unless the user asks.`);
 			}
+			// An extension from before incognito ignores the flag: never let a normal tab pass for private.
+			if (request.method === "open" && params.incognito === true && "groupId" in result && result.incognito !== true) {
+				throw new Error(
+					`Chrome opened ${params.url} in tab ${result.tabId} as a normal tab, not incognito: the Gentle Shell Browser extension is out of date. Do not use tab ${result.tabId} for private browsing; ask the user to run /browser update.`,
+				);
+			}
 			const text =
 				"groupId" in result
 					? `Opened ${params.url} in tab ${result.tabId} of the Gentle Shell ${result.incognito === true ? "incognito " : ""}group.`

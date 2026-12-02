@@ -320,11 +320,10 @@ export class SessionGroups {
 	 * @param {number} tabId
 	 */
 	async hold(tabId) {
-		// Both at once, before any wait: neither group may accept the tab meanwhile.
-		this.normal.held.add(tabId);
-		this.incognito.held.add(tabId);
-		await this.normal.hold(tabId);
-		await this.incognito.hold(tabId);
+		// Both at once: each marks the tab held before any wait, so neither group
+		// accepts it meanwhile, and each ungroups it only while it is still held,
+		// so an admit that lands in between is never undone.
+		await Promise.all([this.normal.hold(tabId), this.incognito.hold(tabId)]);
 	}
 
 	/**

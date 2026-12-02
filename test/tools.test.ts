@@ -638,7 +638,8 @@ test("browser_act takes an optional boolean incognito, forwarded only for open",
 		[{ action: "reload", tabId: 5, incognito: false }, "navigate", { tabId: 5, action: "reload" }],
 	];
 	for (const [params, method, sent] of cases) {
-		const { calls, run } = setup(answer());
+		// The extension answers an incognito open with incognito: true.
+		const { calls, run } = setup(async (method: string, sent: any) => (method === "open" && sent?.incognito === true ? { ...OPENED, incognito: true } : answer()(method)));
 		await run("browser_act", params);
 		assert.deepEqual(calls, [{ method, params: sent }], JSON.stringify(params));
 	}
@@ -675,4 +676,13 @@ test("incognito: true on any action but open is refused before anything reaches 
 		await assert.rejects(run("browser_act", params), { message: `browser_act "${params.action}" does not take incognito; use "open" with incognito: true.` }, params.action);
 		assert.deepEqual(calls, [], params.action);
 	}
+});
+
+test("an incognito open that Chrome answers as a normal tab fails, so the agent never takes it for private", async () => {
+	// An extension build from before incognito ignores the flag and opens a normal tab.
+	const old = setup(async () => ({ tabId: 9, groupId: 4 }));
+	await assert.rejects(old.run("browser_act", { action: "open", url: "https://example.com/", incognito: true }), {
+		message: "Chrome opened https://example.com/ in tab 9 as a normal tab, not incognito: the Gentle Shell Browser extension is out of date. Do not use tab 9 for private browsing; ask the user to run /browser update.",
+	});
+	assert.deepEqual(old.calls, [{ method: "open", params: { url: "https://example.com/", incognito: true } }]);
 });

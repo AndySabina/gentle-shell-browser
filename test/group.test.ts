@@ -508,3 +508,18 @@ test("a tab being held is out of both groups before Chrome answers anything", as
 	await holding;
 	assert.equal(chrome.tabs.find((t) => t.id === opened)!.groupId, -1);
 });
+
+test("a second hold racing an admit leaves an admitted incognito tab in its group and held by neither", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	const hidden = await groups.openTab("about:blank", { incognito: true });
+	const windowId = chrome.tabs.find((t) => t.id === hidden.tabId)!.windowId;
+	chrome.addTab({ windowId, groupId: hidden.groupId, url: "https://popup.test/" });
+	const opened = chrome.tabs.at(-1)!.id;
+	await groups.hold(opened);
+	// Chrome regrouping the held tab starts another hold while the policy admits it.
+	await Promise.all([groups.hold(opened), groups.admit(opened)]);
+	assert.equal(chrome.tabs.find((t) => t.id === opened)!.groupId, hidden.groupId);
+	assert.equal(groups.isHeld(opened), false);
+	assert.equal((await groups.requireTab(opened)).id, opened);
+});
