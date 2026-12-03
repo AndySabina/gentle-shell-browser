@@ -13,6 +13,7 @@
 	},
 	"permissions": ["debugger", "tabs", "tabGroups", "storage", "alarms", "nativeMessaging", "scripting"],
 	"host_permissions": ["https://web.whatsapp.com/*"],
+	"incognito": "spanning",
 	"background": {
 		"service_worker": "background.js",
 		"type": "module"

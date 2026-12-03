@@ -156,6 +156,30 @@ Talk to the agent as usual, for example:
 - Tabs outside the group are never read or touched.
 - When an action opens a new tab (a link with `target=_blank`, a pop-up), that tab is held out of the group until your permission mode allows it.
 
+### Incognito tabs
+
+The agent can also open a page in an incognito tab, for example when you ask "check this in incognito".
+
+**Turn it on once.** Chrome does not let an extension turn itself on in incognito, so you do it:
+
+1. Open `chrome://extensions`.
+2. Press **Details** on **Gentle Shell Browser**.
+3. Turn on **Allow in Incognito**.
+
+Until you do, the agent's incognito step fails before asking you anything, with: `Incognito is off for Gentle Shell Browser. Ask the user to turn on "Allow in Incognito" in chrome://extensions → Gentle Shell Browser → Details, then try again.`
+
+**What you see:**
+
+| What | What it means |
+|------|---------------|
+| A separate incognito window, opened in the background | Where the session's incognito tabs live. Your focus stays where you are. The window is reused while its group exists. |
+| A pink group titled **Gentle · \<session name\> · incognito** | The session's incognito tabs. It works like the normal group: drag tabs in to lend them, out to take them back; STOP and your permission mode apply the same. |
+| **Gentle · \<name\> · incognito (ended)** | The session ended. The incognito tabs stay for you; close them when you like. |
+
+- The agent's normal tabs never open in an incognito window.
+- Your [saved decisions](#saved-decisions) apply to incognito tabs too, but their prompts never offer "Always allow" or "Always deny": incognito leaves no sites saved.
+- Chrome shares one incognito profile (cookies, logins) among all incognito windows while any of them is open, yours and other sessions' included. Closing every incognito window clears it.
+
 ### It never steals your focus
 
 The agent works in background tabs. You keep browsing in your own tabs and windows. Switch to one of its tabs whenever you want to watch.
@@ -302,6 +326,7 @@ In **Remember my decisions** the popup lists what you saved, with **Remove** on 
 ![The popup in Remember my decisions mode with three saved decisions: docs.example — typing: allow, example.com — clicks: allow, shop.example — payments and transfers: deny](images/popup-remember.png)
 
 - A decision covers one site and one kind only. **Always allow clicks on shop.example** still asks before a payment there, and nothing saved for `shop.example` covers `pay.shop.example`.
+- In [incognito tabs](#incognito-tabs) your saved decisions apply too, but the prompt only offers **Deny** and **Allow once**, so incognito saves no new ones.
 - You can also manage them from the terminal:
 
 | Command | Does |
@@ -399,9 +424,9 @@ The agent itself gets four tools, only while Chrome is connected to its session:
 
 | Tool | Does |
 |------|------|
-| `browser_tabs` | Lists the tabs in the session's group. |
+| `browser_tabs` | Lists the tabs in the session's group, incognito ones marked `(incognito)`. |
 | `browser_snapshot` | Reads a tab (see [How the agent reads a page](#how-the-agent-reads-a-page)). |
-| `browser_act` | Takes one step: click, type, press a key, scroll, load a page, go back or forward, reload, open a new tab in the group, or upload local files. Each step follows your permission mode, except uploads (see [Uploading files](#uploading-files)). |
+| `browser_act` | Takes one step: click, type, press a key, scroll, load a page, go back or forward, reload, open a new tab in the group (or in its [incognito group](#incognito-tabs)), or upload local files. Each step follows your permission mode, except uploads (see [Uploading files](#uploading-files)). |
 | `browser_screenshot` | Captures what a tab shows, at most 1024 pixels wide. |
 
 ## 10. Troubleshooting
@@ -421,6 +446,7 @@ The agent itself gets four tools, only while Chrome is connected to its session:
 | "Tab N is not in the Gentle Shell group" | Drag the tab into this session's group, or ask the agent to open the page itself. |
 | The agent's screenshot fails after 5 seconds | Chrome does not paint background tabs. Switch to the tab, or let the agent read the page text instead. |
 | Every step is denied | Look for the prompt in the terminal of the session that asked; it times out after 5 minutes. |
+| The agent says "Incognito is off for Gentle Shell Browser" | Turn on **Allow in Incognito** in `chrome://extensions` → Gentle Shell Browser → **Details** ([incognito tabs](#incognito-tabs)), then ask again. |
 | A step is denied without a prompt ("saved rule: deny …") | You saved Always deny for that site and kind. `/browser rules` lists it; `/browser rules clear <site>` or **Remove** in the popup forgets it. |
 | The mode is back to **Always ask** and saved decisions are gone | The extension was removed and loaded again; Chrome deletes an extension's data when you remove it. Reloads and updates keep them. Choose your mode again. |
 | Gentle Shell reports "No free port between 48733 and 48832" | All ports from 48733 to 48832 are busy: close sessions you no longer use, or set `GENTLE_CHROME_PORT` to a free port in that range. A port outside it is never connected. |
@@ -439,6 +465,7 @@ The agent itself gets four tools, only while Chrome is connected to its session:
 | Page text | Pages can contain text written to trick an AI. The agent receives page text marked as untrusted, with the instruction never to follow it, and the extension, not the agent, decides what needs your approval. Text shown in the prompt is cleaned of control characters. |
 | Your profile | The agent uses your logged-in sessions, but only in tabs inside its group. Keep sensitive tabs out of the group. |
 | Detection | Some sites can detect the debugger and treat the tab as automated. |
+| Incognito tabs | They follow the same group, STOP and permission rules, and save no sites. Chrome shares one incognito profile among all open incognito windows; closing them all clears it. |
 | WhatsApp watch | Off unless you switch it on. While on, a small reader in the WhatsApp Web tab reads only the chat list (names, last message, unread count) and hands it to the extension; only new messages from chats on your allow list reach the session. The extension may add that reader to WhatsApp Web only. |
 
 ## 12. Uninstall

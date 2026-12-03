@@ -15,6 +15,7 @@ interface FakeTab {
 	title: string;
 	url: string;
 	active: boolean;
+	incognito: boolean;
 }
 
 /** The parts of `chrome` TabGroup and the session manager use, in memory. */
@@ -22,8 +23,13 @@ function fakeChrome(initial: Record<string, unknown> = {}) {
 	const tabs: FakeTab[] = [];
 	const groups: { id: number; windowId: number; title: string; color: string }[] = [];
 	const storage: Record<string, unknown> = { ...initial };
+	/** Window 1 is the user's normal window; windows.create adds the others. */
+	const windows: { id: number; incognito: boolean; focused: boolean }[] = [{ id: 1, incognito: false, focused: true }];
+	const created: { url?: string; focused?: boolean; incognito?: boolean }[] = [];
 	let nextTab = 100;
 	let nextGroup = 10;
+	let nextWindow = 2;
+	const isIncognito = (windowId: number) => windows.find((w) => w.id === windowId)?.incognito ?? false;
 	const local = {
 		async get(keys: Record<string, unknown>) {
 			const out: Record<string, unknown> = {};
@@ -37,7 +43,8 @@ function fakeChrome(initial: Record<string, unknown> = {}) {
 	const api = {
 		tabs: {
 			async create(props: { url: string; windowId?: number }) {
-				const tab = { id: nextTab++, windowId: props.windowId ?? 1, groupId: -1, title: "", url: props.url, active: false };
+				const windowId = props.windowId ?? 1;
+				const tab = { id: nextTab++, windowId, groupId: -1, title: "", url: props.url, active: false, incognito: isIncognito(windowId) };
 				tabs.push(tab);
 				return { ...tab };
 			},
@@ -85,12 +92,28 @@ function fakeChrome(initial: Record<string, unknown> = {}) {
 		},
 		windows: {
 			async getLastFocused() {
-				return { id: 1 };
+				return { ...windows[0] };
+			},
+			async get(id: number) {
+				const found = windows.find((w) => w.id === id);
+				if (!found) throw new Error(`No window with id: ${id}.`);
+				return { ...found };
+			},
+			async getAll() {
+				return windows.map((w) => ({ ...w }));
+			},
+			async create(props: { url?: string; focused?: boolean; incognito?: boolean }) {
+				created.push(props);
+				const window = { id: nextWindow++, incognito: Boolean(props.incognito), focused: props.focused !== false };
+				windows.push(window);
+				const tab = { id: nextTab++, windowId: window.id, groupId: -1, title: "", url: props.url ?? "chrome://newtab/", active: true, incognito: window.incognito };
+				tabs.push(tab);
+				return { ...window, tabs: [{ ...tab }] };
 			},
 		},
 		storage: { local },
 	};
-	return { api, tabs, groups, storage };
+	return { api, tabs, groups, storage, windows, created };
 }
 
 /** A Connection stand-in that records what the manager and the handlers do with it. */
@@ -147,7 +170,13 @@ function layoutMetrics(width: number, height: number, dpr: number, pageX = 0, pa
 	};
 }
 
-function setup(initial: Record<string, unknown> = {}, policy: { level?: string; rules?: Record<string, Record<string, string>> } = {}, metrics = layoutMetrics(1280, 720, 1)) {
+function setup(
+	initial: Record<string, unknown> = {},
+	policy: { level?: string; rules?: Record<string, Record<string, string>> } = {},
+	metrics = layoutMetrics(1280, 720, 1),
+	extra: { incognitoAllowed?: () => Promise<boolean> } = {},
+) {
+	const groupOptions: { title: string; incognito?: boolean }[] = [];
 	const chrome = fakeChrome(initial);
 	const cleared: (string | undefined)[] = [];
 	const actions = fakeActions();
@@ -158,7 +187,10 @@ function setup(initial: Record<string, unknown> = {}, policy: { level?: string; 
 	const requests: { method: string; params: any }[] = [];
 	const manager: SessionManager = new SessionManager({
 		storage: chrome.api.storage.local,
-		createGroup: (options) => new TabGroup(chrome.api, options),
+		createGroup: (options) => {
+			groupOptions.push({ title: options.title!, incognito: options.incognito });
+			return new TabGroup(chrome.api, options);
+		},
 		createConnection: (session) => {
 			const connection = new FakeConnection(
 				sessionHandlers(manager, session, {
@@ -184,6 +216,7 @@ function setup(initial: Record<string, unknown> = {}, policy: { level?: string; 
 					},
 					reload: async () => ({ reloading: true }),
 					version: "0.1.0",
+					...extra,
 				}),
 			);
 			connections.set(session.id, connection);
@@ -193,7 +226,7 @@ function setup(initial: Record<string, unknown> = {}, policy: { level?: string; 
 			stops.push(owner);
 		},
 	});
-	return { chrome, actions, connections, manager, sent, expressions, stops, cleared, requests };
+	return { chrome, actions, connections, manager, sent, expressions, stops, cleared, requests, groupOptions };
 }
 
 test("parseDiscovery accepts a valid reply and keeps only the known fields", () => {
@@ -581,4 +614,178 @@ test("a screenshot of a background tab still fails after the timeout with the ex
 	await assert.rejects(handlers.screenshot({ tabId }), {
 		message: `Tab ${tabId} is in the background, where Chrome does not paint it, so no screenshot could be taken. Use browser_snapshot instead, or ask the user to switch to that tab.`,
 	});
+});
+
+// Incognito tabs (odd/tasks/incognito-tabs.md S1-S6).
+
+const INCOGNITO_OFF =
+	'Incognito is off for Gentle Shell Browser. Ask the user to turn on "Allow in Incognito" in chrome://extensions → Gentle Shell Browser → Details, then try again.';
+const allowed = { incognitoAllowed: async () => true };
+type Opened = { tabId: number; groupId: number; incognito?: true };
+
+/** Opens an incognito tab for `session` through its open handler and the tab creator it hands the actions. */
+async function openIncognito(env: ReturnType<typeof setup>, sessionId: string, url = "https://a.test/") {
+	await env.connections.get(sessionId)!.handlers.open({ url, incognito: true });
+	const call = env.actions.calls.at(-1)!;
+	return { call, opened: (await (call.scope.createTab as () => Promise<Opened>)()) as Opened };
+}
+
+test("each session gets a normal group and an incognito group titled \"<title> · incognito\"", async () => {
+	const { groupOptions, manager } = setup();
+	await manager.sync({ token: TOKEN, sessions: [A, B] });
+	assert.deepEqual(groupOptions, [
+		{ title: "Gentle · alpha", incognito: false },
+		{ title: "Gentle · alpha · incognito", incognito: true },
+		{ title: "Gentle · beta", incognito: false },
+		{ title: "Gentle · beta · incognito", incognito: true },
+	]);
+});
+
+test("open with incognito: true, when allowed, opens the tab in the session's incognito group in an unfocused incognito window", async () => {
+	const env = setup({}, {}, undefined, allowed);
+	await env.manager.sync({ token: TOKEN, sessions: [A, B] });
+	const { call, opened } = await openIncognito(env, A.id);
+	assert.equal(call.params, "https://a.test/");
+	assert.equal(call.scope.incognito, true);
+	assert.equal(call.scope.owner, A.id);
+	assert.equal(opened.incognito, true);
+	assert.deepEqual(env.chrome.created, [{ url: "about:blank", focused: false, incognito: true }]);
+	const tab = env.chrome.tabs.find((t) => t.id === opened.tabId)!;
+	const window = env.chrome.windows.find((w) => w.id === tab.windowId)!;
+	assert.equal(window.incognito, true);
+	assert.equal(tab.groupId, opened.groupId);
+	const group = env.chrome.groups.find((g) => g.id === opened.groupId)!;
+	assert.deepEqual({ title: group.title, color: group.color, windowId: group.windowId }, { title: "Gentle · alpha · incognito", color: "pink", windowId: window.id });
+	assert.deepEqual(env.chrome.storage.incognitoGroups, { [A.id]: opened.groupId });
+	assert.equal(env.chrome.storage.groups, undefined);
+	assert.equal(env.manager.ownerOf(opened.tabId)?.id, A.id);
+	// The handler asks nothing itself: approval is the actions' job.
+	assert.deepEqual(env.connections.get(A.id)!.calls, []);
+});
+
+test("open without incognito is unchanged: the normal group, no incognito option", async () => {
+	const env = setup({}, {}, undefined, allowed);
+	await env.manager.sync({ token: TOKEN, sessions: [A] });
+	for (const params of [{ url: "https://a.test/" }, { url: "https://a.test/", incognito: false }, { url: "https://a.test/", incognito: "true" }]) {
+		await env.connections.get(A.id)!.handlers.open(params);
+		const { scope } = env.actions.calls.at(-1)!;
+		assert.equal("incognito" in scope, false, JSON.stringify(params));
+		const opened = await (scope.createTab as () => Promise<Opened>)();
+		assert.equal("incognito" in opened, false);
+		assert.equal(env.chrome.groups.find((g) => g.id === opened.groupId)!.title, "Gentle · alpha");
+		assert.equal(env.chrome.tabs.find((t) => t.id === opened.tabId)!.incognito, false);
+	}
+	assert.deepEqual(env.chrome.created, []);
+});
+
+test("open with incognito: true while Chrome keeps the extension out of incognito fails first, with the exact message", async () => {
+	const cases: Record<string, { incognitoAllowed?: () => Promise<boolean> }> = {
+		missing: {},
+		off: { incognitoAllowed: async () => false },
+		throwing: {
+			incognitoAllowed: async () => {
+				throw new Error("no");
+			},
+		},
+	};
+	for (const [name, extra] of Object.entries(cases)) {
+		const env = setup({}, {}, undefined, extra);
+		await env.manager.sync({ token: TOKEN, sessions: [A] });
+		await assert.rejects(env.connections.get(A.id)!.handlers.open({ url: "https://a.test/", incognito: true }), { message: INCOGNITO_OFF }, name);
+		assert.deepEqual(env.actions.calls, [], name);
+		assert.deepEqual(env.connections.get(A.id)!.calls, [], name);
+		assert.deepEqual(env.chrome.created, [], name);
+		assert.deepEqual(env.chrome.groups, [], name);
+		assert.equal(env.chrome.storage.incognitoGroups, undefined, name);
+	}
+});
+
+test("browser_tabs lists the session's incognito tabs after its normal ones, marked incognito", async () => {
+	const env = setup({}, {}, undefined, allowed);
+	await env.manager.sync({ token: TOKEN, sessions: [A] });
+	const normal = await env.manager.get(A.id)!.group.openTab("https://a.test/");
+	const { opened } = await openIncognito(env, A.id);
+	assert.deepEqual(await env.connections.get(A.id)!.handlers.tabs({}), [
+		{ tabId: normal.tabId, title: "", url: "https://a.test/", active: false },
+		{ tabId: opened.tabId, title: "", url: "about:blank", active: true, incognito: true },
+	]);
+});
+
+test("every tool works on the session's own incognito tab", async () => {
+	const env = setup({}, {}, undefined, allowed);
+	await env.manager.sync({ token: TOKEN, sessions: [A] });
+	const { opened } = await openIncognito(env, A.id);
+	const handlers = env.connections.get(A.id)!.handlers;
+	const tabId = opened.tabId;
+	await handlers.click({ tabId, x: 1, y: 2 });
+	await handlers.navigate({ tabId, url: "https://a.test/next" });
+	await handlers.snapshot({ tabId });
+	assert.deepEqual(await handlers.screenshot({ tabId }), { data: "AAAA", mimeType: "image/jpeg" });
+	assert.deepEqual(env.actions.calls.slice(1).map((c) => [c.method, c.params.tabId]), [["click", tabId], ["navigate", tabId]]);
+	assert.equal(await env.actions.calls[1].scope.inGroup(tabId), true);
+	assert.equal(await env.manager.contains(tabId), true);
+});
+
+test("another session cannot use this session's incognito tab, with the exact outside error", async () => {
+	const env = setup({}, {}, undefined, allowed);
+	await env.manager.sync({ token: TOKEN, sessions: [A, B] });
+	await env.manager.get(B.id)!.group.openTab("https://b.test/");
+	const { opened } = await openIncognito(env, A.id);
+	const tabId = opened.tabId;
+	const calls = env.actions.calls.length;
+	const handlers = env.connections.get(B.id)!.handlers;
+	for (const method of ["click", "type", "key", "scroll", "navigate", "upload", "snapshot", "screenshot"]) {
+		await assert.rejects(handlers[method]({ tabId, x: 1, y: 2, text: "x", key: "Enter", deltaY: 10, url: "https://x.test/", ref: "e1", files: ["W:\\a"], names: ["a"], paths: ["/a"] }), {
+			message: `Tab ${tabId} is not in the Gentle Shell group. Ask the user to drag it into the group.`,
+		}, method);
+	}
+	assert.equal(env.actions.calls.length, calls);
+	assert.deepEqual(env.sent, []);
+	assert.deepEqual((await handlers.tabs({})).map((tab: { url: string }) => tab.url), ["https://b.test/"]);
+	assert.equal(env.manager.ownerOf(tabId)?.id, A.id);
+});
+
+test("a same-titled incognito group another session owns is not adopted", async () => {
+	const { chrome, manager, connections } = setup({ incognitoGroups: { [A.id]: 20 } });
+	chrome.windows.push({ id: 9, incognito: true, focused: false });
+	chrome.groups.push({ id: 20, windowId: 9, title: "Gentle · beta · incognito", color: "pink" });
+	chrome.tabs.push({ id: 50, windowId: 9, groupId: 20, title: "", url: "https://secret.test/", active: true, incognito: true });
+	await manager.sync({ token: TOKEN, sessions: [A, B] });
+	assert.deepEqual(await connections.get(B.id)!.handlers.tabs({}), []);
+	assert.deepEqual(await connections.get(A.id)!.handlers.tabs({}), [{ tabId: 50, title: "", url: "https://secret.test/", active: true, incognito: true }]);
+	assert.deepEqual(chrome.storage.incognitoGroups, { [A.id]: 20 });
+});
+
+test("a session that ends renames both its groups as ended and forgets them", async () => {
+	const env = setup({}, {}, undefined, allowed);
+	await env.manager.sync({ token: TOKEN, sessions: [A, B] });
+	const normal = await env.manager.get(A.id)!.group.openTab("https://a.test/");
+	const { opened } = await openIncognito(env, A.id);
+	await env.manager.sync({ token: TOKEN, sessions: [B] });
+	assert.equal(env.chrome.groups.find((g) => g.id === normal.groupId)!.title, "Gentle · alpha (ended)");
+	assert.equal(env.chrome.groups.find((g) => g.id === opened.groupId)!.title, "Gentle · alpha · incognito (ended)");
+	assert.deepEqual(env.chrome.storage.groups, {});
+	assert.deepEqual(env.chrome.storage.incognitoGroups, {});
+	// The tabs stay for the user.
+	assert.ok(env.chrome.tabs.some((t) => t.id === opened.tabId));
+	assert.equal(env.manager.ownerOf(opened.tabId), undefined);
+});
+
+test("a session that ended while the worker was down gets its incognito group ended too", async () => {
+	const before = [
+		{ id: A.id, name: "alpha", groupTitle: "Gentle · alpha" },
+		{ id: B.id, name: "beta", groupTitle: "Gentle · beta" },
+	];
+	const { chrome, manager } = setup({ liveSessions: before, groups: { [A.id]: 10, [B.id]: 11 }, incognitoGroups: { [A.id]: 12, [B.id]: 13 } });
+	chrome.windows.push({ id: 9, incognito: true, focused: false });
+	chrome.groups.push(
+		{ id: 10, windowId: 1, title: "Gentle · alpha", color: "pink" },
+		{ id: 11, windowId: 1, title: "Gentle · beta", color: "pink" },
+		{ id: 12, windowId: 9, title: "Gentle · alpha · incognito", color: "pink" },
+		{ id: 13, windowId: 9, title: "Gentle · beta · incognito", color: "pink" },
+	);
+	await manager.sync({ token: TOKEN, sessions: [A] });
+	assert.deepEqual(chrome.groups.map((g) => g.title), ["Gentle · alpha", "Gentle · beta (ended)", "Gentle · alpha · incognito", "Gentle · beta · incognito (ended)"]);
+	assert.deepEqual(chrome.storage.groups, { [A.id]: 10 });
+	assert.deepEqual(chrome.storage.incognitoGroups, { [A.id]: 12 });
 });

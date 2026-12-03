@@ -66,7 +66,8 @@ function definitionsSize(tools: Map<string, any>): number {
 
 test("the browser tool definitions stay small", () => {
 	const { tools } = setup(async () => undefined);
-	assert.ok(definitionsSize(tools) <= 2200, `${definitionsSize(tools)} chars`);
+	// 2200 before incognito; its parameter and its few words in browser_act cost the rest.
+	assert.ok(definitionsSize(tools) <= 2260, `${definitionsSize(tools)} chars`);
 });
 
 test("the short descriptions keep the facts the model needs", () => {
@@ -615,4 +616,73 @@ test("browser_act describes upload in one short line", () => {
 	const act = tools.get("browser_act");
 	assert.match(act.description, /upload: ref \(a file input or what opens its chooser\), files: 1-10 absolute paths; sensitive files are refused\./);
 	assert.deepEqual(act.parameters.properties.files, { type: "array", items: { type: "string" } });
+});
+
+// Incognito tabs (odd/tasks/incognito-tabs.md S1, S2).
+
+test("browser_act takes an optional boolean incognito, forwarded only for open", async () => {
+	const { tools } = setup(async () => undefined);
+	const act = tools.get("browser_act");
+	assert.equal(act.parameters.properties.incognito.type, "boolean");
+	assert.equal((act.parameters.required ?? []).includes("incognito"), false);
+	for (const name of ["browser_tabs", "browser_snapshot", "browser_screenshot"]) assert.equal(tools.get(name).parameters.properties.incognito, undefined, name);
+	assert.match(act.description, /open: new tab; incognito: true for incognito/);
+	const cases: [Record<string, unknown>, string, Record<string, unknown>][] = [
+		[{ action: "open", url: "https://example.com/", incognito: true }, "open", { url: "https://example.com/", incognito: true }],
+		[{ action: "open", url: "https://example.com/", incognito: false }, "open", { url: "https://example.com/", incognito: false }],
+		[{ action: "open", url: "https://example.com/" }, "open", { url: "https://example.com/" }],
+		[{ action: "open", url: "https://example.com/", incognito: true, risky: true }, "open", { url: "https://example.com/", risky: true, incognito: true }],
+		// Every other action keeps the tab's own kind: false changes nothing and is not sent.
+		[{ action: "navigate", tabId: 5, url: "https://example.org/", incognito: false }, "navigate", { tabId: 5, url: "https://example.org/" }],
+		[{ action: "click", tabId: 5, ref: "e1", incognito: false }, "click", { tabId: 5, ref: "e1" }],
+		[{ action: "reload", tabId: 5, incognito: false }, "navigate", { tabId: 5, action: "reload" }],
+	];
+	for (const [params, method, sent] of cases) {
+		// The extension answers an incognito open with incognito: true.
+		const { calls, run } = setup(async (method: string, sent: any) => (method === "open" && sent?.incognito === true ? { ...OPENED, incognito: true } : answer()(method)));
+		await run("browser_act", params);
+		assert.deepEqual(calls, [{ method, params: sent }], JSON.stringify(params));
+	}
+});
+
+test("an incognito open says the tab is in the incognito group; a normal open is unchanged", async () => {
+	const hidden = setup(async () => ({ tabId: 9, groupId: 4, incognito: true }));
+	const result = await hidden.run("browser_act", { action: "open", url: "https://example.com/", incognito: true });
+	assert.deepEqual(result.content, [{ type: "text", text: "Opened https://example.com/ in tab 9 of the Gentle Shell incognito group." }]);
+	assert.deepEqual(result.details, { tabId: 9, groupId: 4, incognito: true });
+	const normal = setup(answer());
+	assert.equal((await normal.run("browser_act", { action: "open", url: "https://example.com/" })).content[0].text, "Opened https://example.com/ in tab 9 of the Gentle Shell group.");
+});
+
+test("browser_tabs marks incognito tabs, after (active)", async () => {
+	const { run } = setup(async () => [
+		{ tabId: 5, title: "Inbox", url: "https://mail.test/", active: true },
+		{ tabId: 7, title: "Bank", url: "https://bank.test/", active: true, incognito: true },
+		{ tabId: 8, title: "Docs", url: "https://docs.test/", active: false, incognito: true },
+	]);
+	const result = await run("browser_tabs", {});
+	assert.deepEqual(result.content, [
+		{ type: "text", text: '[5] "Inbox" https://mail.test/ (active)\n[7] "Bank" https://bank.test/ (active) (incognito)\n[8] "Docs" https://docs.test/ (incognito)' },
+	]);
+});
+
+test("incognito: true on any action but open is refused before anything reaches Chrome", async () => {
+	for (const params of [
+		{ action: "navigate", tabId: 5, url: "https://example.org/", incognito: true },
+		{ action: "click", tabId: 5, ref: "e1", incognito: true },
+		{ action: "reload", tabId: 5, incognito: true },
+	]) {
+		const { calls, run } = setup(answer());
+		await assert.rejects(run("browser_act", params), { message: `browser_act "${params.action}" does not take incognito; use "open" with incognito: true.` }, params.action);
+		assert.deepEqual(calls, [], params.action);
+	}
+});
+
+test("an incognito open that Chrome answers as a normal tab fails, so the agent never takes it for private", async () => {
+	// An extension build from before incognito ignores the flag and opens a normal tab.
+	const old = setup(async () => ({ tabId: 9, groupId: 4 }));
+	await assert.rejects(old.run("browser_act", { action: "open", url: "https://example.com/", incognito: true }), {
+		message: "Chrome opened https://example.com/ in tab 9 as a normal tab, not incognito: the Gentle Shell Browser extension is out of date. Do not use tab 9 for private browsing; ask the user to run /browser update.",
+	});
+	assert.deepEqual(old.calls, [{ method: "open", params: { url: "https://example.com/", incognito: true } }]);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TabGroup } from "../extension/lib/group.js";
+import { SessionGroups, TabGroup } from "../extension/lib/group.js";
 
 interface FakeTab {
 	id: number;
@@ -9,6 +9,7 @@ interface FakeTab {
 	title: string;
 	url: string;
 	active: boolean;
+	incognito?: boolean;
 }
 
 interface FakeGroup {
@@ -23,12 +24,19 @@ function fakeChrome() {
 	const tabs: FakeTab[] = [];
 	const groups: FakeGroup[] = [];
 	const storage: Record<string, unknown> = {};
+	/** Window 1 is the user's normal window; `lastFocused` is what getLastFocused answers. */
+	const windows: { id: number; incognito: boolean; focused: boolean }[] = [{ id: 1, incognito: false, focused: true }];
+	const created: { url?: string; focused?: boolean; incognito?: boolean }[] = [];
+	let lastFocused = 1;
 	let nextTab = 100;
 	let nextGroup = 10;
+	let nextWindow = 2;
+	const isIncognito = (windowId: number) => windows.find((w) => w.id === windowId)?.incognito ?? false;
 	const api = {
 		tabs: {
 			async create(props: { url: string; active?: boolean; windowId?: number }) {
-				const tab = { id: nextTab++, windowId: props.windowId ?? 1, groupId: -1, title: "", url: props.url, active: Boolean(props.active) };
+				const windowId = props.windowId ?? 1;
+				const tab = { id: nextTab++, windowId, groupId: -1, title: "", url: props.url, active: Boolean(props.active), incognito: isIncognito(windowId) };
 				tabs.push(tab);
 				return { ...tab };
 			},
@@ -82,7 +90,23 @@ function fakeChrome() {
 		},
 		windows: {
 			async getLastFocused() {
-				return { id: 1 };
+				return { ...windows.find((w) => w.id === lastFocused)! };
+			},
+			async get(id: number) {
+				const found = windows.find((w) => w.id === id);
+				if (!found) throw new Error(`No window with id: ${id}.`);
+				return { ...found };
+			},
+			async getAll() {
+				return windows.map((w) => ({ ...w }));
+			},
+			async create(props: { url?: string; focused?: boolean; incognito?: boolean }) {
+				created.push(props);
+				const window = { id: nextWindow++, incognito: Boolean(props.incognito), focused: props.focused !== false };
+				windows.push(window);
+				const tab = { id: nextTab++, windowId: window.id, groupId: -1, title: "", url: props.url ?? "chrome://newtab/", active: true, incognito: window.incognito };
+				tabs.push(tab);
+				return { ...window, tabs: [{ ...tab }] };
 			},
 		},
 		storage: {
@@ -98,7 +122,21 @@ function fakeChrome() {
 			},
 		},
 	};
-	return { api, tabs, groups, storage, addTab: (tab: Partial<FakeTab>) => tabs.push({ id: nextTab++, windowId: 1, groupId: -1, title: "", url: "about:blank", active: false, ...tab }), addGroup: (group: Partial<FakeGroup>) => groups.push({ id: nextGroup++, windowId: 1, title: "", color: "grey", ...group }) };
+	return {
+		api,
+		tabs,
+		groups,
+		storage,
+		windows,
+		created,
+		focus: (id: number) => (lastFocused = id),
+		addWindow: (incognito: boolean) => {
+			const window = { id: nextWindow++, incognito, focused: false };
+			windows.push(window);
+			return window.id;
+		},
+		addTab: (tab: Partial<FakeTab>) => tabs.push({ id: nextTab++, windowId: 1, groupId: -1, title: "", url: "about:blank", active: false, ...tab, incognito: isIncognito(tab.windowId ?? 1) }),
+		addGroup: (group: Partial<FakeGroup>) => groups.push({ id: nextGroup++, windowId: 1, title: "", color: "grey", ...group }) };
 }
 
 test("openTab creates the Gentle Shell group with its title and color and stores its id", async () => {
@@ -137,7 +175,7 @@ test("openTab reuses the existing group instead of creating another", async () =
 test("a group the user titled Gentle Shell is adopted when no stored group exists", async () => {
 	const chrome = fakeChrome();
 	chrome.addGroup({ title: "Work", color: "blue" });
-	chrome.addGroup({ title: "Gentle Shell", color: "green", windowId: 2 });
+	chrome.addGroup({ title: "Gentle Shell", color: "green", windowId: chrome.addWindow(false) });
 	const adopted = chrome.groups[1].id;
 	chrome.storage.groupId = 999;
 	const group = new TabGroup(chrome.api);
@@ -263,6 +301,19 @@ function sessionGroup(chrome: ReturnType<typeof fakeChrome>, title: string, id: 
 	return new TabGroup(chrome.api, { title, load, save, adoptable });
 }
 
+/** A session group of either kind, stored under `key` like sessions.js does. */
+function sessionGroupOf(chrome: ReturnType<typeof fakeChrome>, title: string, id: string, incognito: boolean, key = "groups") {
+	const map = () => (chrome.storage[key] as Record<string, number> | undefined) ?? {};
+	const load = async () => map()[id];
+	const save = async (groupId: number | undefined) => {
+		const groups = { ...map() };
+		if (groupId === undefined) delete groups[id];
+		else groups[id] = groupId;
+		chrome.storage[key] = groups;
+	};
+	return new TabGroup(chrome.api, { title, load, save, incognito });
+}
+
 test("a session group uses its own title and stored id and leaves the single-group key alone", async () => {
 	const chrome = fakeChrome();
 	const alpha = sessionGroup(chrome, "Gentle · alpha", "a");
@@ -312,4 +363,163 @@ test("adoption takes only a group with exactly this title, never an ended one, e
 	assert.deepEqual(await sessionGroup(chrome, "Gentle · alpha (ended)", "y").tabs(), []);
 	assert.equal(await sessionGroup(chrome, "Gentle · alpha", "z").current(), chrome.groups[0].id);
 	assert.deepEqual(chrome.storage.groups, { z: chrome.groups[0].id });
+});
+
+test("an incognito group opens its first tab in a new unfocused incognito window and reuses it while the group exists", async () => {
+	const chrome = fakeChrome();
+	const group = sessionGroupOf(chrome, "Gentle · alpha · incognito", "a", true);
+	const first = await group.openTab("about:blank");
+	assert.deepEqual(chrome.created, [{ url: "about:blank", focused: false, incognito: true }]);
+	const window = chrome.windows.find((w) => w.incognito)!;
+	const tab = chrome.tabs.find((t) => t.id === first.tabId)!;
+	assert.deepEqual({ windowId: tab.windowId, incognito: tab.incognito, groupId: tab.groupId }, { windowId: window.id, incognito: true, groupId: first.groupId });
+	const made = chrome.groups.find((g) => g.id === first.groupId)!;
+	assert.deepEqual({ title: made.title, color: made.color, windowId: made.windowId }, { title: "Gentle · alpha · incognito", color: "pink", windowId: window.id });
+	const second = await group.openTab("about:blank");
+	assert.equal(chrome.created.length, 1);
+	assert.equal(second.groupId, first.groupId);
+	assert.equal(chrome.tabs.find((t) => t.id === second.tabId)!.windowId, window.id);
+});
+
+test("a normal group never opens in an incognito window: it takes a normal window, or creates an unfocused one", async () => {
+	const chrome = fakeChrome();
+	chrome.focus(chrome.addWindow(true));
+	const normal = sessionGroupOf(chrome, "Gentle · alpha", "a", false);
+	const { tabId } = await normal.openTab("about:blank");
+	assert.equal(chrome.tabs.find((t) => t.id === tabId)!.windowId, 1);
+	assert.deepEqual(chrome.created, []);
+
+	const alone = fakeChrome();
+	alone.windows.splice(0, alone.windows.length);
+	alone.focus(alone.addWindow(true));
+	const opened = await sessionGroupOf(alone, "Gentle · beta", "b", false).openTab("about:blank");
+	assert.deepEqual(alone.created, [{ url: "about:blank", focused: false, incognito: false }]);
+	assert.equal(alone.tabs.find((t) => t.id === opened.tabId)!.incognito, false);
+});
+
+test("a same-titled group is adopted only from a window of its own kind", async () => {
+	const chrome = fakeChrome();
+	const incognitoWindow = chrome.addWindow(true);
+	chrome.addGroup({ title: "Gentle · alpha", windowId: incognitoWindow });
+	chrome.addGroup({ title: "Gentle · alpha · incognito", windowId: 1 });
+	assert.equal(await sessionGroupOf(chrome, "Gentle · alpha", "a", false).current(), undefined);
+	assert.equal(await sessionGroupOf(chrome, "Gentle · alpha · incognito", "b", true).current(), undefined);
+	chrome.addGroup({ title: "Gentle · alpha · incognito", windowId: incognitoWindow });
+	assert.equal(await sessionGroupOf(chrome, "Gentle · alpha · incognito", "c", true).current(), chrome.groups[2].id);
+});
+
+test("a stored group id that now names a group of the other kind is not used", async () => {
+	const chrome = fakeChrome();
+	const incognitoWindow = chrome.addWindow(true);
+	chrome.addGroup({ title: "Mine", windowId: incognitoWindow });
+	chrome.storage.groups = { a: chrome.groups[0].id };
+	const normal = sessionGroupOf(chrome, "Gentle · alpha", "a", false);
+	assert.equal(await normal.current(), undefined);
+	chrome.addTab({ windowId: incognitoWindow, groupId: chrome.groups[0].id, url: "https://secret.test/" });
+	await assert.rejects(normal.requireTab(chrome.tabs[0].id), { message: 'There is no Gentle Shell group yet. Use browser_act with action "open" to create it.' });
+});
+
+/** A session's two groups, as sessions.js builds them. */
+function sessionGroups(chrome: ReturnType<typeof fakeChrome>) {
+	return new SessionGroups(sessionGroupOf(chrome, "Gentle · alpha", "a", false), sessionGroupOf(chrome, "Gentle · alpha · incognito", "a", true, "incognitoGroups"));
+}
+
+test("a session's groups list both kinds, marking the incognito tabs, and confine to either group", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	await assert.rejects(groups.requireTab(5), { message: 'There is no Gentle Shell group yet. Use browser_act with action "open" to create it.' });
+	assert.deepEqual(await groups.tabs(), []);
+	const normal = await groups.openTab("https://n.test/");
+	const hidden = await groups.openTab("about:blank", { incognito: true });
+	assert.equal(hidden.incognito, true);
+	assert.equal("incognito" in normal, false);
+	assert.deepEqual(await groups.tabs(), [
+		{ tabId: normal.tabId, title: "", url: "https://n.test/", active: false },
+		{ tabId: hidden.tabId, title: "", url: "about:blank", active: true, incognito: true },
+	]);
+	assert.equal((await groups.requireTab(normal.tabId)).id, normal.tabId);
+	assert.equal((await groups.requireTab(hidden.tabId)).id, hidden.tabId);
+	assert.equal(await groups.contains(hidden.tabId), true);
+	chrome.addTab({ url: "https://other.test/" });
+	const outside = chrome.tabs.at(-1)!.id;
+	await assert.rejects(groups.requireTab(outside), { message: `Tab ${outside} is not in the Gentle Shell group. Ask the user to drag it into the group.` });
+	assert.equal(await groups.contains(outside), false);
+	assert.deepEqual(chrome.storage, { groups: { a: normal.groupId }, incognitoGroups: { a: hidden.groupId } });
+});
+
+test("with only an incognito group, a tab outside it gets the outside error, not the no-group one", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	await groups.openTab("about:blank", { incognito: true });
+	chrome.addTab({ url: "https://other.test/" });
+	const outside = chrome.tabs.at(-1)!.id;
+	await assert.rejects(groups.requireTab(outside), { message: `Tab ${outside} is not in the Gentle Shell group. Ask the user to drag it into the group.` });
+});
+
+test("a held tab opened from an incognito tab joins the incognito group when admitted; a discarded one is closed", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	const normal = await groups.openTab("https://n.test/");
+	const hidden = await groups.openTab("about:blank", { incognito: true });
+	const windowId = chrome.tabs.find((t) => t.id === hidden.tabId)!.windowId;
+	chrome.addTab({ windowId, groupId: hidden.groupId, url: "https://popup.test/" });
+	const opened = chrome.tabs.at(-1)!.id;
+	await groups.hold(opened);
+	assert.equal(groups.isHeld(opened), true);
+	assert.equal(chrome.tabs.find((t) => t.id === opened)!.groupId, -1);
+	assert.equal(await groups.contains(opened), false);
+	await groups.admit(opened);
+	assert.equal(groups.isHeld(opened), false);
+	assert.equal(chrome.tabs.find((t) => t.id === opened)!.groupId, hidden.groupId);
+	assert.notEqual(hidden.groupId, normal.groupId);
+
+	chrome.addTab({ windowId, groupId: hidden.groupId, url: "https://popup2.test/" });
+	const second = chrome.tabs.at(-1)!.id;
+	await groups.hold(second);
+	await groups.discard(second);
+	assert.equal(groups.isHeld(second), false);
+	assert.equal(chrome.tabs.some((t) => t.id === second), false);
+	assert.equal(await groups.evict(hidden.tabId), true);
+	assert.equal(chrome.tabs.find((t) => t.id === hidden.tabId)!.groupId, -1);
+});
+
+test("ending a session renames both of its groups as ended and forgets them", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	const normal = await groups.openTab("https://n.test/");
+	const hidden = await groups.openTab("about:blank", { incognito: true });
+	await groups.end();
+	assert.equal(chrome.groups.find((g) => g.id === normal.groupId)!.title, "Gentle · alpha (ended)");
+	assert.equal(chrome.groups.find((g) => g.id === hidden.groupId)!.title, "Gentle · alpha · incognito (ended)");
+	assert.deepEqual(chrome.storage, { groups: {}, incognitoGroups: {} });
+});
+
+test("a tab being held is out of both groups before Chrome answers anything", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	const hidden = await groups.openTab("about:blank", { incognito: true });
+	const windowId = chrome.tabs.find((t) => t.id === hidden.tabId)!.windowId;
+	chrome.addTab({ windowId, groupId: hidden.groupId, url: "https://popup.test/" });
+	const opened = chrome.tabs.at(-1)!.id;
+	const holding = groups.hold(opened);
+	assert.equal(groups.normal.isHeld(opened), true);
+	assert.equal(groups.incognito.isHeld(opened), true);
+	assert.equal(await groups.contains(opened), false);
+	await holding;
+	assert.equal(chrome.tabs.find((t) => t.id === opened)!.groupId, -1);
+});
+
+test("a second hold racing an admit leaves an admitted incognito tab in its group and held by neither", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	const hidden = await groups.openTab("about:blank", { incognito: true });
+	const windowId = chrome.tabs.find((t) => t.id === hidden.tabId)!.windowId;
+	chrome.addTab({ windowId, groupId: hidden.groupId, url: "https://popup.test/" });
+	const opened = chrome.tabs.at(-1)!.id;
+	await groups.hold(opened);
+	// Chrome regrouping the held tab starts another hold while the policy admits it.
+	await Promise.all([groups.hold(opened), groups.admit(opened)]);
+	assert.equal(chrome.tabs.find((t) => t.id === opened)!.groupId, hidden.groupId);
+	assert.equal(groups.isHeld(opened), false);
+	assert.equal((await groups.requireTab(opened)).id, opened);
 });

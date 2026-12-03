@@ -7,7 +7,8 @@
 // are reported. A tab opened by the action (target=_blank, window.open,
 // middle click) is kept out of the group until the same decision admits it,
 // otherwise closed; one a group tab opens later is just taken out. With one
-// group per session, `opened` looks up the opener's group.
+// group per session, `opened` looks up the opener's group. In an incognito
+// tab saved decisions apply, but no prompt offers to save a new one.
 
 import { decideStep, isRiskyPage, NOT_APPROVED, normalizeMode, readAnswer, siteOf, stepCategory } from "./policy.js";
 
@@ -78,7 +79,8 @@ export class NavGuard {
 	 *   opened?: OpenedLookup,
 	 *   newTabWaitMs?: number,
 	 *   lateGroupMs?: number,
-	 * }} deps
+	 *   incognito?: (tabId: number) => Promise<boolean>,
+	 * }} deps `incognito` says whether a tab is incognito (default: never)
 	 */
 	constructor(deps) {
 		this.cdp = deps.cdp;
@@ -90,6 +92,7 @@ export class NavGuard {
 		this.opened = deps.opened;
 		this.newTabWaitMs = deps.newTabWaitMs ?? NEW_TAB_WAIT_MS;
 		this.lateGroupMs = deps.lateGroupMs ?? LATE_GROUP_MS;
+		this.incognito = deps.incognito ?? (async () => false);
 		/** @type {Map<number, Window>} */
 		this.windows = new Map();
 		/** @type {Map<number, (url: string) => void>} new tabs waiting for their first web address */
@@ -328,7 +331,8 @@ export class NavGuard {
 					url,
 					reason: verdict.reason,
 					level: mode,
-					...(mode === "remember" && site ? { remember: { site, category: "navigate" } } : {}),
+					// The new tab is of its opener's kind.
+					...(await this.offer(mode, site, opener)),
 				};
 				allow = await Promise.race([this.ask(request, opener), state.aborted]);
 			}
@@ -428,7 +432,7 @@ export class NavGuard {
 					url,
 					reason: verdict.reason,
 					level: mode,
-					...(mode === "remember" && site ? { remember: { site, category: "navigate" } } : {}),
+					...(await this.offer(mode, site, tabId)),
 				};
 				allow = (await Promise.race([this.ask(request, tabId), state.aborted])) && !state.stopped;
 				if (allow) {
@@ -458,6 +462,20 @@ export class NavGuard {
 		const mode = normalizeMode(level);
 		const site = siteOf(url);
 		return { verdict: decideStep({ mode, site, category: "navigate", reason, rules }), mode, site };
+	}
+
+	/**
+	 * The offer to save the answer: in remember mode, for a site, outside
+	 * incognito. A tab whose kind cannot be read counts as incognito.
+	 * @param {string} mode
+	 * @param {string | undefined} site
+	 * @param {number} tabId
+	 * @returns {Promise<{remember?: {site: string, category: string}}>}
+	 */
+	async offer(mode, site, tabId) {
+		if (mode !== "remember" || !site) return {};
+		const incognito = await Promise.resolve().then(() => this.incognito(tabId)).then((value) => value !== false, () => true);
+		return incognito ? {} : { remember: { site, category: "navigate" } };
 	}
 
 	/**

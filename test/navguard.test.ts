@@ -11,8 +11,18 @@ type Listener = (tabId: number, params: any) => unknown;
 
 /** Fake debugger that records commands and lets a test fire CDP events. */
 function setup(
-	options: { level?: string; rules?: Record<string, Record<string, string>>; approve?: (request: any) => Promise<unknown> | unknown; opened?: any; newTabWaitMs?: number; lateGroupMs?: number } = {},
+	options: {
+		level?: string;
+		rules?: Record<string, Record<string, string>>;
+		approve?: (request: any) => Promise<unknown> | unknown;
+		opened?: any;
+		newTabWaitMs?: number;
+		lateGroupMs?: number;
+		incognito?: (tabId: number) => boolean | Promise<boolean>;
+	} = {},
 ) {
+	const incognitoAsked: number[] = [];
+	const incognito = options.incognito;
 	const sent: { tabId: number; method: string; params: any }[] = [];
 	const rules = options.rules ?? {};
 	const saved: string[][] = [];
@@ -53,6 +63,7 @@ function setup(
 		opened: options.opened,
 		newTabWaitMs: options.newTabWaitMs ?? 0,
 		lateGroupMs: options.lateGroupMs,
+		...(incognito ? { incognito: async (tabId: number) => (incognitoAsked.push(tabId), incognito(tabId)) } : {}),
 	});
 	let nextId = 1;
 	const pause = (url: string, extra: Record<string, unknown> = {}) => {
@@ -63,7 +74,7 @@ function setup(
 	const fire = (method: string, params: unknown) => {
 		for (const listener of listeners.get(method) ?? []) listener(TAB, params);
 	};
-	return { guard, sent, asked, waiting, pause, fire, fetchCalls, saved, rules, failNext: (method: string) => failing.add(method), detach: () => (attached = false) };
+	return { guard, sent, asked, waiting, pause, fire, fetchCalls, saved, rules, incognitoAsked, failNext: (method: string) => failing.add(method), detach: () => (attached = false) };
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -265,7 +276,18 @@ function fakeTabs() {
 			},
 			async update() {},
 		},
-		windows: { getLastFocused: async () => ({ id: 1 }) },
+		// Window 1 is the user's normal window.
+		windows: {
+			getLastFocused: async () => ({ id: 1, incognito: false }),
+			get: async (id: number) => {
+				if (id !== 1) throw new Error(`No window with id: ${id}.`);
+				return { id, incognito: false };
+			},
+			getAll: async () => [{ id: 1, incognito: false }],
+			create: async () => {
+				throw new Error("not used");
+			},
+		},
 		storage: { local: { get: async () => ({ groupId: GROUP }), set: async () => {} } },
 	};
 	const group = new TabGroup(api);
@@ -671,4 +693,69 @@ test("a remember answer to a load in always mode is ignored", async () => {
 	assert.equal("remember" in asked[0].request, false);
 	assert.deepEqual(saved, []);
 	guard.end(TAB);
+});
+
+// Incognito tabs (odd/tasks/incognito-tabs.md S4): saved decisions apply, but nothing new is saved.
+
+test("remember: a paused load in an incognito tab asks without offering to save and saves nothing", async () => {
+	const { guard, asked, pause, saved, fetchCalls, incognitoAsked } = setup({ level: "remember", incognito: () => true, approve: () => ({ approved: true, remember: "allow" }) });
+	await guard.begin(TAB);
+	await pause("https://example.com/next");
+	const second = await pause("https://example.com/other");
+	await guard.drain(TAB);
+	assert.equal(asked.length, 2);
+	assert.deepEqual(asked.map(({ request }) => [request.kind, request.level, "remember" in request]), [["navigate", "remember", false], ["navigate", "remember", false]]);
+	assert.deepEqual(saved, []);
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.continueRequest", { requestId: second }]);
+	assert.deepEqual(incognitoAsked, [TAB, TAB]);
+	guard.end(TAB);
+});
+
+test("remember: a tab an incognito tab's action opens asks without offering to save, checked on the opener", async () => {
+	const chrome = fakeTabs();
+	const { guard, asked, saved, incognitoAsked } = setup({ level: "remember", opened: chrome.group, incognito: () => true, approve: () => ({ approved: false, remember: "deny" }) });
+	await guard.begin(TAB);
+	await guard.created(chrome.open(TAB, NEW_URL));
+	assert.equal(asked.length, 1);
+	assert.deepEqual([asked[0].request.kind, asked[0].request.level, "remember" in asked[0].request], ["open", "remember", false]);
+	assert.deepEqual(saved, []);
+	assert.deepEqual(chrome.calls, [`ungroup ${NEW}`, `remove ${NEW}`]);
+	assert.deepEqual(incognitoAsked, [TAB]);
+	guard.end(TAB);
+});
+
+test("saved decisions still apply in an incognito tab: a saved allow loads without asking, a saved deny refuses", async () => {
+	const allow = setup({ level: "remember", incognito: () => true, rules: { "example.com": { navigate: "allow" } }, approve: () => false });
+	await allow.guard.begin(TAB);
+	const id = await allow.pause("https://example.com/next");
+	await allow.guard.drain(TAB);
+	assert.deepEqual(allow.asked, []);
+	assert.deepEqual(allow.fetchCalls().at(-1), ["Fetch.continueRequest", { requestId: id }]);
+	allow.guard.end(TAB);
+	const deny = setup({ level: "remember", incognito: () => true, rules: { "example.com": { navigate: "deny" } } });
+	await deny.guard.begin(TAB);
+	await deny.pause("https://example.com/next");
+	await assert.rejects(deny.guard.drain(TAB), { message: "The user did not approve: load https://example.com/next (saved rule: deny navigate on example.com). The page was not opened." });
+	assert.deepEqual(deny.asked, []);
+	deny.guard.end(TAB);
+});
+
+test("a tab whose kind cannot be read counts as incognito; a normal tab still offers to save", async () => {
+	const unread = setup({
+		level: "remember",
+		incognito: () => {
+			throw new Error("No tab with id: 5.");
+		},
+	});
+	await unread.guard.begin(TAB);
+	await unread.pause("https://example.com/next");
+	await unread.guard.drain(TAB);
+	assert.equal("remember" in unread.asked[0].request, false);
+	unread.guard.end(TAB);
+	const normal = setup({ level: "remember", incognito: () => false });
+	await normal.guard.begin(TAB);
+	await normal.pause("https://example.com/next");
+	await normal.guard.drain(TAB);
+	assert.deepEqual(normal.asked[0].request.remember, { site: "example.com", category: "navigate" });
+	normal.guard.end(TAB);
 });

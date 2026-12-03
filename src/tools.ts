@@ -19,6 +19,8 @@ interface GroupTab {
 	title: string;
 	url: string;
 	active: boolean;
+	/** In the session's incognito group. */
+	incognito?: boolean;
 }
 
 interface SnapshotElement {
@@ -49,10 +51,11 @@ interface Snapshot {
 	risk?: Risk;
 }
 
-/** What open answers: the new tab, in the session's group. */
+/** What open answers: the new tab, in the session's group, or with `incognito: true` its incognito group. */
 interface OpenedTab {
 	tabId: number;
 	groupId: number;
+	incognito?: boolean;
 }
 
 interface Risk {
@@ -120,6 +123,7 @@ interface ActParams {
 	url?: string;
 	risky?: boolean;
 	files?: string[];
+	incognito?: boolean;
 }
 
 /** The fields each action sends to the extension method it maps to, as the extension takes them. */
@@ -130,7 +134,8 @@ const FIELDS: Record<Action, (keyof ActParams)[]> = {
 	// The extension's scroll takes no risky flag: scrolling never asks for risk.
 	scroll: ["tabId", "ref", "x", "y", "deltaX", "deltaY"],
 	navigate: ["tabId", "url", "risky"],
-	open: ["url", "risky"],
+	// Only open takes incognito: every other action works on the tab as it is.
+	open: ["url", "risky", "incognito"],
 	back: ["tabId", "risky"],
 	forward: ["tabId", "risky"],
 	reload: ["tabId", "risky"],
@@ -161,6 +166,8 @@ export function actRequest(params: ActParams): { method: string; params: Record<
 	if (!ACTIONS.includes(params.action)) throw new Error(`browser_act action must be one of: ${ACTIONS.join(", ")}.`);
 	const need = missing(params);
 	if (need) throw new Error(`browser_act "${params.action}" needs ${need}.`);
+	// Silently dropped, the agent would think a normal tab is private.
+	if (params.incognito === true && params.action !== "open") throw new Error(`browser_act "${params.action}" does not take incognito; use "open" with incognito: true.`);
 	const sent: Record<string, unknown> = {};
 	for (const field of FIELDS[params.action]) if (params[field] !== undefined) sent[field] = params[field];
 	if (params.action === "back" || params.action === "forward" || params.action === "reload") return { method: "navigate", params: { ...sent, action: params.action } };
@@ -227,7 +234,7 @@ function actText(params: ActParams, result: ActionResult, loaded: boolean): stri
 
 export function formatTabs(tabs: GroupTab[]): string {
 	if (tabs.length === 0) return 'The Gentle Shell group has no tabs. Use browser_act with action "open" to open one, or ask the user to drag a tab into the group.';
-	return tabs.map((tab) => `[${tab.tabId}] ${JSON.stringify(tab.title)} ${tab.url}${tab.active ? " (active)" : ""}`).join("\n");
+	return tabs.map((tab) => `[${tab.tabId}] ${JSON.stringify(tab.title)} ${tab.url}${tab.active ? " (active)" : ""}${tab.incognito ? " (incognito)" : ""}`).join("\n");
 }
 
 /** A link's address, short: path and query on the page's own origin, host and path elsewhere. */
@@ -316,7 +323,7 @@ export function registerBrowserTools(
 		executionMode: "sequential",
 		defaultActive: false,
 		description:
-			'One step in a group tab (tabId; not for open). click: ref, or x,y in viewport CSS px. type: text into ref or the focus; clear empties it, submit presses Enter. key: e.g. Enter, Control+a. scroll: deltaY > 0 is down (600 ≈ a screen). navigate/open: url (open uses a new tab). upload: ref (a file input or what opens its chooser), files: 1-10 absolute paths; sensitive files are refused. Use refs from the latest browser_snapshot (preferred). May wait for user approval; on "The user did not approve:" do not retry unless asked. STOP ends the run: do not retry. risky: true only adds an approval.',
+			'One step in a group tab (tabId; not for open). click: ref, or x,y in viewport CSS px. type: text into ref or the focus; clear empties it, submit presses Enter. key: e.g. Enter, Control+a. scroll: deltaY > 0 is down (600 ≈ a screen). navigate/open: url (open: new tab; incognito: true for incognito). upload: ref (a file input or what opens its chooser), files: 1-10 absolute paths; sensitive files are refused. Use refs from the latest browser_snapshot (preferred). May wait for user approval; on "The user did not approve:" do not retry unless asked. STOP ends the run: do not retry. risky: true only adds an approval.',
 		parameters: Type.Object({
 			action: Type.Enum([...ACTIONS]),
 			tabId: Type.Optional(tabIdField),
@@ -336,6 +343,7 @@ export function registerBrowserTools(
 			files: Type.Optional(Type.Array(Type.String())),
 			// The extension forwards only `true`: the model can add an approval, never remove one.
 			risky: Type.Optional(Type.Boolean({ description: "Sensitive step (money, messages, account, irreversible)." })),
+			incognito: Type.Optional(Type.Boolean()),
 		}),
 		async execute(_id, params, signal) {
 			const request = actRequest(params);
@@ -351,9 +359,15 @@ export function registerBrowserTools(
 				await cancel().catch(() => {});
 				throw new Error(`${error.message}. Chrome cancelled the step; do not retry it unless the user asks.`);
 			}
+			// An extension from before incognito ignores the flag: never let a normal tab pass for private.
+			if (request.method === "open" && params.incognito === true && "groupId" in result && result.incognito !== true) {
+				throw new Error(
+					`Chrome opened ${params.url} in tab ${result.tabId} as a normal tab, not incognito: the Gentle Shell Browser extension is out of date. Do not use tab ${result.tabId} for private browsing; ask the user to run /browser update.`,
+				);
+			}
 			const text =
 				"groupId" in result
-					? `Opened ${params.url} in tab ${result.tabId} of the Gentle Shell group.`
+					? `Opened ${params.url} in tab ${result.tabId} of the Gentle Shell ${result.incognito === true ? "incognito " : ""}group.`
 					: actText(params, result, request.method === "navigate");
 			return { content: [{ type: "text", text }], details: result };
 		},

@@ -10,6 +10,7 @@ New here? Read the step-by-step **[user guide](docs/GUIDE.md)**, with pictures o
 
 - **Browser tools for the agent:** `browser_tabs`, `browser_snapshot`, `browser_act` and `browser_screenshot` work in your real Chrome, with real input events, so pages behave as they do for you.
 - **One tab group per session:** each session reads and acts only on the tabs in its own pink **Gentle · <session>** group. Drag a tab in to lend it, drag it out to take it back.
+- **Incognito tabs:** `browser_act` with `open` and `incognito: true` opens a page in the session's own **Gentle · <session> · incognito** group, in a background incognito window. Every browser tool works there, and incognito leaves no saved sites. Needs Chrome's "Allow in Incognito" (see [step 3](#3-load-the-extension-in-chrome)).
 - **You see everything:** a ghost cursor glides to each target with a label of the step, your own mouse never moves, and **STOP** (on the page and in the popup) aborts the agent at once.
 - **Three permission modes:** Always ask, Remember my decisions (saved allow or deny per site and kind of step) and Never ask. Only you change them; no agent tool can.
 - **Risky page and action detection:** payments, transfers, deletions, passwords and security pages are recognized automatically and named in the prompt.
@@ -94,6 +95,8 @@ Without the variable, the install uses `$XDG_CONFIG_HOME/gentle-chrome` or `~/.c
 
 Once, in Chrome: `chrome://extensions` → turn on **Developer mode** → **Load unpacked** → choose the folder the install printed. Then ask the agent to open a page: it appears in a pink **Gentle · <session>** tab group. There is nothing to pair; sessions connect by themselves within 30 seconds, or at once when you open the popup.
 
+**Incognito tabs (optional).** Chrome does not let an extension turn itself on in incognito. To let the agent open incognito tabs, turn on **Allow in Incognito** once in `chrome://extensions` → Gentle Shell Browser → **Details**. Without it, an incognito `open` fails before asking anything and the agent asks you to turn it on. Details in [the guide](docs/GUIDE.md#incognito-tabs).
+
 Updates are automatic from then on: when the extension connects with another build than your checkout's, Gentle Shell copies the new files into its folder and asks it to reload itself. `/browser update` does the same on demand. An extension loaded before self-update existed asks you once to press the reload icon on the Gentle Shell Browser card in `chrome://extensions`.
 
 ## A quick look
@@ -139,9 +142,9 @@ The agent sees these tools only while Chrome is connected to its session; until 
 
 | Tool | Does |
 |------|------|
-| `browser_tabs` | Lists the tabs in the group (id, title, URL). |
+| `browser_tabs` | Lists the tabs in the group (id, title, URL); incognito tabs are marked `(incognito)`. |
 | `browser_snapshot` | Reads a tab: URL, title, text and interactive elements as `[ref] role "name"` with only the flags that matter (`type=`, `value=`, `checked`, `disabled`). By default only the viewport: up to 80 elements on screen, the visible text (up to 1500 characters), and a count of the elements outside it. `full: true` reads the whole page (up to 300 elements, offscreen ones included, and 6000 characters of text). `details: true` adds each link's address (shortened: path and query on the same site, host and path elsewhere, 80 characters at most) and each element's center. The text leaves out what the listed elements already name. |
-| `browser_act` | One step in a group tab, chosen by `action`: `click` (ref or x/y, any button, single or double click), `type` (into a field; can clear it first and press Enter after; fails, without pressing Enter, when no field has the focus or the field's value did not change; otherwise the result says whether the value changed, or why it could not be checked), `key` (`Enter`, `Control+a`, `Shift+Tab`…), `scroll` (mouse wheel at an element, a point or the viewport center), `navigate` (load a URL), `back`, `forward`, `reload`, `open` (an http(s) URL in a new tab inside the group, creating the group if needed; needs no `tabId`), and `upload` (1 to 10 local files into a file input, or through the file chooser an element such as WhatsApp's Attach → Document opens; see [Uploading files](docs/ARCHITECTURE.md#uploading-files)). A step missing what its action needs is refused before anything reaches Chrome. The result says what happened, and the tab's title and URL only when the URL changed (always after a page load). |
+| `browser_act` | One step in a group tab, chosen by `action`: `click` (ref or x/y, any button, single or double click), `type` (into a field; can clear it first and press Enter after; fails, without pressing Enter, when no field has the focus or the field's value did not change; otherwise the result says whether the value changed, or why it could not be checked), `key` (`Enter`, `Control+a`, `Shift+Tab`…), `scroll` (mouse wheel at an element, a point or the viewport center), `navigate` (load a URL), `back`, `forward`, `reload`, `open` (an http(s) URL in a new tab inside the group, creating the group if needed; needs no `tabId`; with `incognito: true`, in the session's incognito group, in its own unfocused incognito window), and `upload` (1 to 10 local files into a file input, or through the file chooser an element such as WhatsApp's Attach → Document opens; see [Uploading files](docs/ARCHITECTURE.md#uploading-files)). A step missing what its action needs is refused before anything reaches Chrome. The result says what happened, and the tab's title and URL only when the URL changed (always after a page load). |
 | `browser_screenshot` | Captures what a tab shows as a JPEG, at most 1024 pixels wide. Fails after 5 s on a background tab, which Chrome does not paint. |
 
 ### Environment variables
@@ -197,6 +200,7 @@ The safety model, layer by layer, is in [the architecture notes](docs/ARCHITECTU
 - **Late new tabs.** A tab Chrome adds to the group more than 2 seconds after a group tab opened it, with no action running, stays in the group.
 - **Detectable by anti-bot sites.** Attaching the debugger enables `Runtime`, which some sites detect. Chrome also shows its "started debugging this browser" bar while the agent acts.
 - **Up to 100 sessions** (ports 48733–48832) at the same time.
+- **Incognito is one shared profile.** While any incognito window is open, Chrome shares its cookies and logins among all of them: other sessions' incognito tabs and your own. Closing every incognito window clears it.
 - **Chrome restart.** Group ids change; a restored group with the session's title is adopted by its title, otherwise the next `open` step creates a new one.
 - **On WSL the helper starts WSL.** Each discovery runs the helper through `%SystemRoot%\System32\wsl.exe`, which takes a moment; the popup may show `Looking for Gentle Shell…` briefly.
 - **WhatsApp Web's markup is not documented.** If WhatsApp changes it, the watch may stop noticing messages until the reader is updated.
@@ -219,6 +223,7 @@ More in [the architecture notes](docs/ARCHITECTURE.md#limitations-in-detail).
 | A session disconnects (**replaced**) | Another Chrome profile or window with the extension took that session. It reconnects at the next session check (within 30 seconds); turn the switch Off and On to take it back now. |
 | "Tab N is not in the Gentle Shell group" | Drag the tab into this session's group, or ask the agent to open a page (`browser_act` with `open`). |
 | Every step is denied | Check the terminal for the prompt; answers time out after 5 minutes. |
+| "Incognito is off for Gentle Shell Browser…" | Turn on **Allow in Incognito** in `chrome://extensions` → Gentle Shell Browser → **Details**, then ask again. |
 | A step is denied without a prompt ("saved rule: deny …") | You saved Always deny for that site and kind: `/browser rules` lists it; `/browser rules clear <site>` or the popup removes it. |
 | Changes do not show in Chrome | Run `/browser update`. If it says no folder is recorded, run the install once. If it asks for a manual reload, press reload on the card in `chrome://extensions` once. |
 

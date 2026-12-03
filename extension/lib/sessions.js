@@ -4,8 +4,11 @@
 // on its own group; approvals and STOP go to the session that started the
 // action. A session that disappears keeps its group, renamed "… (ended)";
 // no live session's title ends that way, so an ended group is never adopted.
+// A session also has an incognito group, "<title> · incognito", in an
+// incognito window; it holds the tabs `open` with `incognito: true` creates.
 
 import { httpUrl } from "./actions.js";
+import { SessionGroups } from "./group.js";
 import { pageRiskExpression, snapshotExpression } from "./page.js";
 import { isRiskyPage, readAnswer } from "./policy.js";
 
@@ -19,6 +22,10 @@ const MAX_NAME = 60;
 const TOKEN = /^[A-Za-z0-9_-]{32,}$/;
 const SESSION_ID = /^[A-Za-z0-9_-]{16,64}$/;
 const GROUPS_KEY = "groups";
+const INCOGNITO_GROUPS_KEY = "incognitoGroups";
+const INCOGNITO = " · incognito";
+export const INCOGNITO_OFF =
+	'Incognito is off for Gentle Shell Browser. Ask the user to turn on "Allow in Incognito" in chrome://extensions → Gentle Shell Browser → Details, then try again.';
 const LIVE_KEY = "liveSessions";
 const ENDED = "(ended)";
 const ENABLED_KEY = "enabled";
@@ -39,7 +46,8 @@ const SCREENSHOT_MAX_WIDTH = 1024;
  *   call: (method: string, params: unknown, options?: {timeoutMs?: number}) => Promise<any>,
  * }} SessionConnection the parts of Connection the manager uses
  * @typedef {import("./group.js").TabGroup} TabGroup
- * @typedef {SessionInfo & {title: string, group: TabGroup, connection: SessionConnection | undefined, running: number}} Session
+ * @typedef {SessionInfo & {title: string, group: SessionGroups, connection: SessionConnection | undefined, running: number}} Session
+ *   `group` answers for both of the session's groups, normal and incognito
  * @typedef {import("./navguard.js").ApprovalRequest} ApprovalRequest
  * @typedef {import("./navguard.js").OpenedTabs} OpenedTabs
  * @typedef {{get: (keys: Record<string, unknown>) => Promise<Record<string, any>>, set: (items: Record<string, unknown>) => Promise<void>}} Storage
@@ -145,7 +153,7 @@ export class SessionManager {
 	/**
 	 * Once per worker, at the first discovery: sessions stored as live that are
 	 * gone now ended while the worker was down. Their groups are ended as if
-	 * they had disappeared during a sync.
+	 * they had disappeared during a sync: the normal and the incognito one.
 	 * @param {Set<string>} live
 	 */
 	async recover(live) {
@@ -155,13 +163,16 @@ export class SessionManager {
 		for (const entry of stored) {
 			const { id, groupTitle } = entry ?? {};
 			if (typeof id !== "string" || typeof groupTitle !== "string" || live.has(id)) continue;
-			const group = this.deps.createGroup({
-				title: groupTitle,
-				load: async () => (await this.groups())[id],
-				save: (groupId) => this.writeGroup(id, groupId),
-				adoptable: () => false,
-			});
-			await group.end().catch(() => {});
+			for (const [key, title, incognito] of /** @type {const} */ ([[GROUPS_KEY, groupTitle, false], [INCOGNITO_GROUPS_KEY, `${groupTitle}${INCOGNITO}`, true]])) {
+				const group = this.deps.createGroup({
+					title,
+					load: async () => (await this.groups(key))[id],
+					save: (groupId) => this.writeGroup(id, groupId, key),
+					adoptable: () => false,
+					incognito,
+				});
+				await group.end().catch(() => {});
+			}
 		}
 	}
 
@@ -175,13 +186,22 @@ export class SessionManager {
 		let title = baseTitle(info.name);
 		for (let n = 2; taken.has(title); n++) title = `${baseTitle(info.name)} · ${n}`;
 		const id = info.id;
-		const group = this.deps.createGroup({
-			title,
-			load: async () => (await this.groups())[id],
-			save: (groupId) => this.writeGroup(id, groupId),
-			// A same-titled group another session owns is not this one's.
-			adoptable: async (groupId) => !Object.entries(await this.groups()).some(([owner, stored]) => owner !== id && stored === groupId),
-		});
+		/**
+		 * One of the session's groups, its id kept under `key` in a map by session.
+		 * @param {string} groupTitle
+		 * @param {string} key
+		 * @param {boolean} incognito
+		 */
+		const create = (groupTitle, key, incognito) =>
+			this.deps.createGroup({
+				title: groupTitle,
+				load: async () => (await this.groups(key))[id],
+				save: (groupId) => this.writeGroup(id, groupId, key),
+				// A same-titled group another session owns is not this one's.
+				adoptable: async (groupId) => !Object.entries(await this.groups(key)).some(([owner, stored]) => owner !== id && stored === groupId),
+				incognito,
+			});
+		const group = new SessionGroups(create(title, GROUPS_KEY, false), create(`${title}${INCOGNITO}`, INCOGNITO_GROUPS_KEY, true));
 		/** @type {Session} */
 		const session = { ...info, title, group, connection: undefined, running: 0 };
 		this.sessions.set(id, session);
@@ -200,22 +220,27 @@ export class SessionManager {
 		await session.group.end().catch(() => {});
 	}
 
-	/** @returns {Promise<Record<string, number>>} */
-	async groups() {
-		const stored = (await this.deps.storage.get({ [GROUPS_KEY]: {} }))[GROUPS_KEY];
+	/**
+	 * The stored group id of each session: its normal groups, or under "incognitoGroups" its incognito ones.
+	 * @param {string} [key]
+	 * @returns {Promise<Record<string, number>>}
+	 */
+	async groups(key = GROUPS_KEY) {
+		const stored = (await this.deps.storage.get({ [key]: {} }))[key];
 		return stored && typeof stored === "object" ? stored : {};
 	}
 
 	/**
 	 * @param {string} id
 	 * @param {number | undefined} groupId
+	 * @param {string} [key]
 	 */
-	writeGroup(id, groupId) {
+	writeGroup(id, groupId, key = GROUPS_KEY) {
 		const write = this.writing.then(async () => {
-			const groups = { ...(await this.groups()) };
+			const groups = { ...(await this.groups(key)) };
 			if (groupId === undefined) delete groups[id];
 			else groups[id] = groupId;
-			await this.deps.storage.set({ [GROUPS_KEY]: groups });
+			await this.deps.storage.set({ [key]: groups });
 		});
 		this.writing = write.catch(() => {});
 		return write;
@@ -362,7 +387,7 @@ export class SessionManager {
 /**
  * @typedef {{
  *   actions: {
- *     open: (url: string, createTab: () => Promise<{tabId: number, groupId: number}>, options: object) => Promise<unknown>,
+ *     open: (url: string, createTab: () => Promise<{tabId: number, groupId: number, incognito?: true}>, options: object) => Promise<unknown>,
  *     click: (params: any, scope: import("./actions.js").ActionScope) => Promise<unknown>,
  *     type: (params: any, scope: import("./actions.js").ActionScope) => Promise<unknown>,
  *     key: (params: any, scope: import("./actions.js").ActionScope) => Promise<unknown>,
@@ -379,7 +404,9 @@ export class SessionManager {
  *   version: string,
  *   tracked?: (session: Session, handler: (params: any) => Promise<any>) => (params: any) => Promise<any>,
  *   screenshotTimeoutMs?: number,
- * }} HandlerDeps
+ *   incognitoAllowed?: () => Promise<boolean>,
+ * }} HandlerDeps `incognitoAllowed`: whether Chrome lets the extension into incognito
+ *   ("Allow in Incognito"); missing or failing means it does not
  */
 
 /**
@@ -419,14 +446,17 @@ export function sessionHandlers(manager, session, deps) {
 		tabs: () => session.group.tabs(),
 		/** @param {any} params */
 		open: tracked(session, async (params) => {
+			const incognito = params?.incognito === true;
+			// Before anything else: the extension cannot turn this on itself.
+			if (incognito && !(await Promise.resolve().then(() => deps.incognitoAllowed?.()).catch(() => false))) throw new Error(INCOGNITO_OFF);
 			const url = httpUrl(params?.url);
 			// Approval comes first; the tab opens empty so its load goes through the navigation guard.
 			const createTab = async () => {
-				const opened = await session.group.openTab("about:blank");
+				const opened = await session.group.openTab("about:blank", incognito ? { incognito: true } : {});
 				manager.own(opened.tabId, session);
 				return opened;
 			};
-			return actions.open(url, createTab, { risky: params?.risky, ...scope });
+			return actions.open(url, createTab, { risky: params?.risky, ...(incognito ? { incognito: true } : {}), ...scope });
 		}),
 		/** @param {any} params */
 		snapshot: async (params) => {

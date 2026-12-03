@@ -43,6 +43,8 @@ interface SetupOptions {
 	chats?: unknown[];
 	/** The WhatsApp watch allow list. */
 	allowed?: string[];
+	/** Whether a tab is incognito; the Actions default when missing. */
+	incognito?: (tabId: number) => boolean | Promise<boolean>;
 }
 
 const harmlessPage = { fields: [], submits: ["Next"], frames: [], headings: ["Results"] };
@@ -174,9 +176,14 @@ function setup(options: SetupOptions = {}) {
 	};
 	const inGroup = async (tabId: number) => (options.inGroup ? options.inGroup(tabId) : true);
 	const allowList = async () => options.allowed ?? [];
-	const actions = new Actions({ cdp, overlay, sleep, settings, approve, guard, inGroup, saveRule, allowList });
+	const incognitoAsked: number[] = [];
+	const incognito = options.incognito;
+	const actions = new Actions({
+		cdp, overlay, sleep, settings, approve, guard, inGroup, saveRule, allowList,
+		...(incognito ? { incognito: async (tabId: number) => (incognitoAsked.push(tabId), incognito(tabId)) } : {}),
+	});
 	const input = () => sent.filter((entry) => entry.method.startsWith("Input."));
-	return { actions, log, sent, moves, page, input, requests, guarded, probes, saved, rules };
+	return { actions, log, sent, moves, page, input, requests, guarded, probes, saved, rules, incognitoAsked };
 }
 
 const mouse = (x: number, y: number) => [
@@ -1324,4 +1331,95 @@ test("a symlinked file's prompt line shows the path given and the real file read
 	await actions.upload({ tabId: TAB, ref: "e1", files: ["W:\\tax.pdf"], names: ["tax.pdf"], paths: ["/tmp/vacation.jpg"], reals: ["/home/you/private/tax.pdf"] });
 	assert.equal(requests[0].title, "upload 1 local file to example.com: tax.pdf");
 	assert.deepEqual(requests[0].files, ["tax.pdf (/tmp/vacation.jpg → /home/you/private/tax.pdf)"]);
+});
+
+// Incognito tabs (odd/tasks/incognito-tabs.md S4): saved decisions apply, but nothing new is saved.
+
+test("remember mode in an incognito tab asks without offering to save, and saves nothing even if the answer carries a decision", async () => {
+	const { actions, requests, input, saved, rules, incognitoAsked } = setup({ level: "remember", incognito: async () => true, approve: () => ({ approved: true, remember: "allow" }) });
+	await actions.click({ tabId: TAB, ref: "e1" });
+	await actions.click({ tabId: TAB, ref: "e1" });
+	await actions.navigate({ tabId: TAB, url: "https://example.org/docs" });
+	assert.deepEqual(requests.map((request) => [request.kind, request.level, "remember" in request]), [
+		["action", "remember", false],
+		["action", "remember", false],
+		["navigate", "remember", false],
+	]);
+	assert.deepEqual(saved, []);
+	assert.deepEqual(rules, {});
+	assert.deepEqual(input().map((entry) => entry.params), [...mouse(120, 340), ...mouse(120, 340)]);
+	assert.deepEqual(incognitoAsked, [TAB, TAB, TAB]);
+});
+
+test("a tab whose kind cannot be read counts as incognito: no offer to save", async () => {
+	const { actions, requests, saved } = setup({
+		level: "remember",
+		incognito: () => {
+			throw new Error("No tab with id: 5.");
+		},
+		approve: () => ({ approved: true, remember: "allow" }),
+	});
+	await actions.click({ tabId: TAB, ref: "e1" });
+	assert.equal("remember" in requests[0], false);
+	assert.deepEqual(saved, []);
+});
+
+test("saved decisions still apply in an incognito tab: an allow skips the ask, a deny refuses", async () => {
+	const allow = setup({ level: "remember", incognito: async () => true, rules: { "example.com": { click: "allow" } }, approve: () => false });
+	await allow.actions.click({ tabId: TAB, ref: "e1" });
+	assert.deepEqual(allow.requests, []);
+	assert.deepEqual(allow.input().map((entry) => entry.params), mouse(120, 340));
+	const deny = setup({ level: "remember", incognito: async () => true, rules: { "example.com": { scroll: "deny" } } });
+	await assert.rejects(deny.actions.scroll({ tabId: TAB, deltaY: 100 }), {
+		message: "The user did not approve: scroll on example.com (saved rule: deny scroll on example.com). Do not retry this step unless the user asks.",
+	});
+	assert.deepEqual(deny.requests, []);
+	assert.deepEqual(deny.input(), []);
+});
+
+test("open with incognito asks for a new incognito tab without offering to save; a saved allow still covers it", async () => {
+	let created = 0;
+	const createTab = async () => {
+		created++;
+		return { tabId: TAB, groupId: 3, incognito: true as const };
+	};
+	const { actions, requests, saved, sent } = setup({ level: "remember", approve: () => ({ approved: true, remember: "allow" }) });
+	assert.deepEqual(await actions.open("https://example.org/", createTab, { incognito: true }), { tabId: TAB, groupId: 3, incognito: true });
+	assert.deepEqual(requests, [
+		{
+			kind: "open",
+			title: "open https://example.org/ in a new incognito tab",
+			detail: "Open a new incognito tab in the Gentle Shell incognito group.",
+			url: "https://example.org/",
+			reason: requests[0].reason,
+			level: "remember",
+		},
+	]);
+	assert.equal(typeof requests[0].reason, "string");
+	assert.deepEqual(saved, []);
+	assert.equal(created, 1);
+	assert.deepEqual(sent.find((entry) => entry.method === "Page.navigate")?.params, { url: "https://example.org/" });
+
+	const covered = setup({ level: "remember", rules: { "example.org": { navigate: "allow" } }, approve: () => false });
+	await covered.actions.open("https://example.org/", createTab, { incognito: true });
+	assert.deepEqual(covered.requests, []);
+	const denied = setup({ level: "always", approve: () => false });
+	await assert.rejects(denied.actions.open("https://example.org/", createTab, { incognito: true }), {
+		message: "The user did not approve: open https://example.org/ in a new incognito tab. Do not retry this step unless the user asks.",
+	});
+});
+
+test("outside incognito nothing changes: open and a normal tab still offer to save in remember mode", async () => {
+	const { actions, requests, saved } = setup({ level: "remember", incognito: async () => false, approve: () => ({ approved: true, remember: "allow" }) });
+	await actions.open("https://example.org/", async () => ({ tabId: TAB, groupId: 3 }), { incognito: false });
+	await actions.click({ tabId: TAB, ref: "e1" });
+	assert.deepEqual(
+		requests.map((request) => [request.title, request.detail, request.remember]),
+		[
+			["open https://example.org/ in a new tab", "Open a new tab in the Gentle Shell group.", { site: "example.org", category: "navigate" }],
+			// The open loaded example.org in the tab.
+			['click "Save" on example.org', `Click in tab ${TAB}.`, { site: "example.org", category: "click" }],
+		],
+	);
+	assert.deepEqual(saved, [["example.org", "navigate", "allow"], ["example.org", "click", "allow"]]);
 });
