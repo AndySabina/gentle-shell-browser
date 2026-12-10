@@ -35,7 +35,7 @@
 		"typebox": "*"
 	},
 	"dependencies": {
-		"ws": "^8.22.0"
+		"ws": "^8.23.2"
 	},
 	"devDependencies": {
 		"@earendil-works/pi-coding-agent": "^1.4.0",
