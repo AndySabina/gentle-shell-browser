@@ -15,6 +15,12 @@ import { isRiskyPage, readAnswer } from "./policy.js";
 export const HELPER = "dev.gentle.shell";
 export const HELPER_MISSING = "Gentle Shell helper not installed — run scripts/install-extension.sh once";
 export const INVALID_REPLY = "Gentle Shell helper sent an invalid reply";
+/** The WSL helper's reply when its distribution is not running: Chrome never starts it. */
+export const WSL_STOPPED = "wsl-stopped";
+export const WSL_STOPPED_NOTE = "WSL is not running, and Chrome no longer starts it. Gentle Shell sessions connect within 30 seconds once WSL runs.";
+
+/** @param {unknown} reply */
+export const isWslStopped = (reply) => !!reply && typeof reply === "object" && /** @type {{error?: unknown}} */ (reply).error === WSL_STOPPED;
 const FIRST_PORT = 48733;
 const LAST_PORT = 48832;
 const MAX_SESSIONS = 100;

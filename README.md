@@ -202,7 +202,7 @@ The safety model, layer by layer, is in [the architecture notes](docs/ARCHITECTU
 - **Up to 100 sessions** (ports 48733–48832) at the same time.
 - **Incognito is one shared profile.** While any incognito window is open, Chrome shares its cookies and logins among all of them: other sessions' incognito tabs and your own. Closing every incognito window clears it.
 - **Chrome restart.** Group ids change; a restored group with the session's title is adopted by its title, otherwise the next `open` step creates a new one.
-- **On WSL the helper starts WSL.** Each discovery runs the helper through `%SystemRoot%\System32\wsl.exe`, which takes a moment; the popup may show `Looking for Gentle Shell…` briefly.
+- **On WSL, Chrome does not start a stopped WSL.** Each discovery runs the helper through `%SystemRoot%\System32\wsl.exe` only while the helper's WSL distribution is already running (an older `wsl.exe` that ignores `WSL_UTF8` cannot tell, so there the helper runs as before), which takes a moment; the popup may show `Looking for Gentle Shell…` briefly. While the distribution is stopped, the popup shows `WSL is not running`, and sessions connect within 30 seconds once WSL runs.
 - **WhatsApp Web's markup is not documented.** If WhatsApp changes it, the watch may stop noticing messages until the reader is updated.
 
 More in [the architecture notes](docs/ARCHITECTURE.md#limitations-in-detail).
