@@ -27,6 +27,19 @@ export function extensionIdFromKey(base64Der: string): string {
 /** The id fixed by the "key" in extension/manifest.json. */
 export const EXTENSION_ID = "gcbchempcjebjgkmonbaheclgfnklgkp";
 
+/** The WSL launcher's reply when its distribution is not running: it answers instead of starting it. */
+export const WSL_STOPPED = "wsl-stopped";
+
+/**
+ * The PowerShell command, base64 UTF-16LE as -EncodedCommand takes it, that writes
+ * the wsl-stopped reply as one native message: no quoting for cmd to break.
+ */
+function wslStoppedCommand(): string {
+	const bytes = [...encodeMessage({ error: WSL_STOPPED })].join(",");
+	const script = `$ProgressPreference='SilentlyContinue';$o=[Console]::OpenStandardOutput();$b=[byte[]](${bytes});$o.Write($b,0,$b.Length);$o.Flush()`;
+	return Buffer.from(script, "utf16le").toString("base64");
+}
+
 /** A native message: 4-byte little-endian length, then UTF-8 JSON. */
 export function encodeMessage(message: unknown): Buffer {
 	const body = Buffer.from(JSON.stringify(message), "utf8");
@@ -114,11 +127,29 @@ export function nativeHostFiles(options: { nodePath: string; hostScript: string;
 	// The host starts in a Windows working folder, where a relative folder means something else.
 	if (!options.configDir.startsWith("/")) throw new Error(`Native host config folder must be an absolute path: ${options.configDir}`);
 	const distro = options.distro ? `-d ${options.distro} ` : "";
-	return {
-		manifest: hostManifest(`${options.hostDirWindows}\\gentle-shell-host.bat`, options.extensionId),
-		// Full path: Chrome started from WSL may hand the host a PATH without System32.
-		bat: `@echo off\r\n%SystemRoot%\\System32\\wsl.exe ${distro}-e "${options.nodePath}" "${options.hostScript}" --config-dir "${options.configDir}"\r\n`,
-	};
+	// Full path: Chrome started from WSL may hand the host a PATH without System32.
+	const run = `%SystemRoot%\\System32\\wsl.exe ${distro}-e "${options.nodePath}" "${options.hostScript}" --config-dir "${options.configDir}"`;
+	const manifest = hostManifest(`${options.hostDirWindows}\\gentle-shell-host.bat`, options.extensionId);
+	if (!options.distro) return { manifest, bat: `@echo off\r\n${run}\r\n` };
+	// Chrome discovers every 30 seconds: wsl.exe -d would boot a stopped distribution each time
+	// (and WSL powers it off again), so a stopped one gets the wsl-stopped reply instead.
+	// --list only reads the state; WSL_UTF8 makes it print UTF-8 for findstr. A wsl.exe that
+	// ignores WSL_UTF8 prints UTF-16, so the full list does not match either: then the check
+	// cannot tell, and the helper runs as before rather than report a running WSL as stopped.
+	const find = `%SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${options.distro}" >nul`;
+	const lines = [
+		"@echo off",
+		"setlocal",
+		"set WSL_UTF8=1",
+		`%SystemRoot%\\System32\\wsl.exe --list --quiet | ${find} || goto run`,
+		`%SystemRoot%\\System32\\wsl.exe --list --running --quiet | ${find} || goto stopped`,
+		":run",
+		run,
+		"exit /b",
+		":stopped",
+		`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -EncodedCommand ${wslStoppedCommand()} 2>nul`,
+	];
+	return { manifest, bat: `${lines.join("\r\n")}\r\n` };
 }
 
 /** For native Windows Chrome: the manifest and a .bat in `hostDir` that runs node.exe directly. */
