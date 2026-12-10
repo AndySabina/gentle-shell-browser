@@ -10,7 +10,7 @@ import { TabGroup } from "./lib/group.js";
 import { NavGuard } from "./lib/navguard.js";
 import { Overlay, STOP_BINDING } from "./lib/overlay.js";
 import { MODES, normalizeSettings, WAITING_LABEL, withoutRule, withoutSite, withRule } from "./lib/policy.js";
-import { HELPER, HELPER_MISSING, parseDiscovery, SessionManager, sessionHandlers } from "./lib/sessions.js";
+import { HELPER, HELPER_MISSING, isWslStopped, parseDiscovery, SessionManager, sessionHandlers, WSL_STOPPED, WSL_STOPPED_NOTE } from "./lib/sessions.js";
 import { isWhatsAppUrl, WhatsAppWatch, watchPopup } from "./lib/whatsapp.js";
 
 const VERSION = chrome.runtime.getManifest().version;
@@ -69,7 +69,7 @@ const clearRules = (site) => updateRules((rules) => (site === undefined ? {} : w
  */
 const incognitoTab = async (tabId) => (await chrome.tabs.get(tabId).catch(() => undefined))?.incognito !== false;
 
-/** @type {{state: "unknown" | "ok" | "helper-missing" | "invalid", error?: string}} */
+/** @type {{state: "unknown" | "ok" | "helper-missing" | "invalid" | "wsl-stopped", error?: string}} */
 let helper = { state: "unknown" };
 
 /** @type {SessionManager} */
@@ -240,6 +240,12 @@ async function discover() {
 		reply = await chrome.runtime.sendNativeMessage(HELPER, { type: "discover" });
 	} catch {
 		reply = undefined;
+	}
+	// The WSL helper did not start a stopped distribution; its sessions come back once WSL runs.
+	if (isWslStopped(reply)) {
+		helper = { state: WSL_STOPPED, error: WSL_STOPPED_NOTE };
+		showState();
+		return;
 	}
 	if (!reply || typeof reply !== "object" || "error" in reply) {
 		helper = { state: "helper-missing", error: HELPER_MISSING };

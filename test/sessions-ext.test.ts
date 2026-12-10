@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TabGroup } from "../extension/lib/group.js";
 import { snapshotExpression } from "../extension/lib/page.js";
-import { INVALID_REPLY, parseDiscovery, SessionManager, sessionHandlers } from "../extension/lib/sessions.js";
+import { INVALID_REPLY, isWslStopped, parseDiscovery, SessionManager, sessionHandlers } from "../extension/lib/sessions.js";
 
 const TOKEN = "T".repeat(43);
 const A = { id: "session-aaaaaaaaaa", name: "alpha", port: 48733 };
@@ -788,4 +788,13 @@ test("a session that ended while the worker was down gets its incognito group en
 	assert.deepEqual(chrome.groups.map((g) => g.title), ["Gentle · alpha", "Gentle · beta (ended)", "Gentle · alpha · incognito", "Gentle · beta · incognito (ended)"]);
 	assert.deepEqual(chrome.storage.groups, { [A.id]: 10 });
 	assert.deepEqual(chrome.storage.incognitoGroups, { [A.id]: 12 });
+});
+
+test("isWslStopped recognizes only the WSL launcher's wsl-stopped reply", () => {
+	assert.equal(isWslStopped({ error: "wsl-stopped" }), true);
+	assert.equal(isWslStopped({ error: "unknown request" }), false);
+	assert.equal(isWslStopped({ token: TOKEN, sessions: [] }), false);
+	assert.equal(isWslStopped("wsl-stopped"), false);
+	assert.equal(isWslStopped(null), false);
+	assert.equal(isWslStopped(undefined), false);
 });

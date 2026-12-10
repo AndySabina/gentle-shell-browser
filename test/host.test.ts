@@ -5,8 +5,8 @@ import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { after, test } from "node:test";
-import { parseDiscovery } from "../extension/lib/sessions.js";
-import { encodeMessage, extensionIdFromKey, handleRequest, hostConfigDir, MessageReader, nativeHostFiles, posixHostFiles, windowsHostFiles } from "../src/host.ts";
+import { parseDiscovery, WSL_STOPPED as EXTENSION_WSL_STOPPED } from "../extension/lib/sessions.js";
+import { encodeMessage, extensionIdFromKey, handleRequest, hostConfigDir, MessageReader, nativeHostFiles, posixHostFiles, WSL_STOPPED, windowsHostFiles } from "../src/host.ts";
 import { newSessionId, writeSessionRecord } from "../src/sessions.ts";
 import { loadOrCreateToken } from "../src/token.ts";
 
@@ -88,6 +88,40 @@ test("any other request is unknown", () => {
 	assert.deepEqual(handleRequest(null, dir), { error: "unknown request" });
 });
 
+/** The base64 PowerShell command the WSL launcher runs when its distribution is not running. */
+function encodedCommand(bat: string): string {
+	const match = / -EncodedCommand ([A-Za-z0-9+/=]+) 2>nul\r\n$/.exec(bat);
+	assert.ok(match, "the launcher ends with the encoded reply command");
+	return match[1];
+}
+
+test("the WSL launcher answers wsl-stopped instead of starting a stopped distribution", () => {
+	const bat = nativeHostFiles({
+		nodePath: "/usr/bin/node",
+		hostScript: "/home/me/chrome/src/host.ts",
+		extensionId: "abcdefghijklmnopabcdefghijklmnop",
+		hostDirWindows: "C:\\Users\\me\\gentle-shell-chrome-host",
+		distro: "Ubuntu-24.04",
+		configDir: "/home/me/.config/gentle-chrome",
+	}).bat;
+	// wsl.exe --list --running only reads the state; the distribution starts only on the running branch.
+	const lines = bat.split("\r\n");
+	assert.equal(lines.filter((line) => line.includes("wsl.exe -d ")).length, 1);
+	// A wsl.exe that ignores WSL_UTF8 (UTF-16 output) matches no distribution at all: the helper runs as before.
+	assert.ok(lines.indexOf('%SystemRoot%\\System32\\wsl.exe --list --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto run') < lines.indexOf(":run"));
+	assert.ok(lines.indexOf(":run") === lines.findIndex((line) => line.includes("wsl.exe -d Ubuntu-24.04 ")) - 1);
+	assert.ok(lines.indexOf('%SystemRoot%\\System32\\wsl.exe --list --running --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto stopped') < lines.findIndex((line) => line.includes("wsl.exe -d Ubuntu-24.04 ")));
+	// PowerShell -EncodedCommand is base64 of UTF-16LE; the script writes one native message to stdout.
+	const script = Buffer.from(encodedCommand(bat), "base64").toString("utf16le");
+	const bytes = /\[byte\[\]\]\(([\d,]+)\)/.exec(script);
+	assert.ok(bytes, script);
+	assert.match(script, /^\$ProgressPreference='SilentlyContinue';\$o=\[Console\]::OpenStandardOutput\(\);\$b=\[byte\[\]\]\([\d,]+\);\$o\.Write\(\$b,0,\$b\.Length\);\$o\.Flush\(\)$/);
+	const messages = new MessageReader().push(Buffer.from(bytes[1].split(",").map(Number)));
+	assert.deepEqual(messages, [{ error: "wsl-stopped" }]);
+	assert.equal(WSL_STOPPED, "wsl-stopped");
+	assert.equal(EXTENSION_WSL_STOPPED, WSL_STOPPED);
+});
+
 test("nativeHostFiles builds the Chrome host manifest and a CRLF batch file with an unquoted distro", () => {
 	const options = {
 		nodePath: "/usr/bin/node",
@@ -104,7 +138,19 @@ test("nativeHostFiles builds the Chrome host manifest and a CRLF batch file with
 			type: "stdio",
 			allowed_origins: ["chrome-extension://abcdefghijklmnopabcdefghijklmnop/"],
 		},
-		bat: '@echo off\r\n%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"\r\n',
+		bat: [
+			"@echo off",
+			"setlocal",
+			"set WSL_UTF8=1",
+			'%SystemRoot%\\System32\\wsl.exe --list --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto run',
+			'%SystemRoot%\\System32\\wsl.exe --list --running --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto stopped',
+			":run",
+			'%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"',
+			"exit /b",
+			":stopped",
+			`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodedCommand(nativeHostFiles({ ...options, distro: "Ubuntu" }).bat)} 2>nul`,
+			"",
+		].join("\r\n"),
 	});
 	assert.equal(nativeHostFiles({ ...options, distro: "" }).bat, '@echo off\r\n%SystemRoot%\\System32\\wsl.exe -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"\r\n');
 	// A folder with spaces stays one quoted argument.

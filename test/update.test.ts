@@ -177,7 +177,8 @@ test("installExtension writes the native host files next to the target and regis
 		allowed_origins: [`chrome-extension://${EXTENSION_ID}/`],
 	};
 	assert.equal(readFileSync(join(hostDir, "dev.gentle.shell.json"), "utf8"), `${JSON.stringify(manifest, null, 2)}\n`);
-	assert.equal(readFileSync(join(hostDir, "gentle-shell-host.bat"), "utf8"), `@echo off\r\n%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "${configDir}"\r\n`);
+	const bat = readFileSync(join(hostDir, "gentle-shell-host.bat"), "utf8");
+	assert.ok(bat.includes(`\r\n%SystemRoot%\\System32\\wsl.exe --list --running --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto stopped\r\n:run\r\n%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "${configDir}"\r\nexit /b\r\n:stopped\r\n`), bat);
 	assert.deepEqual(registered, [`${hostDirWindows}\\dev.gentle.shell.json`]);
 });
 

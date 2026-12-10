@@ -9,6 +9,7 @@ const HELPER_LABELS = {
 	unknown: "Looking for Gentle Shell…",
 	"helper-missing": "Helper not installed",
 	invalid: "Helper error",
+	"wsl-stopped": "WSL is not running",
 };
 
 /** A session's connection state, in words; untrusted and unauthorized stop retrying until the switch is turned Off and On. */
@@ -36,6 +37,8 @@ function showError(error) {
 /** Only picks the pill's color: connected, waiting, problem or off. */
 function pillState(state, connected) {
 	if (state.helper.state === "unknown") return "waiting";
+	// Not a fault: Chrome just no longer starts a stopped WSL.
+	if (state.helper.state === "wsl-stopped") return "off";
 	if (state.helper.state !== "ok") return "problem";
 	if (!state.enabled) return "off";
 	if (connected > 0) return "connected";

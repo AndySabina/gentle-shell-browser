@@ -89,8 +89,12 @@ function bat(target: string): string {
 /** The .bat starts `distro` (or no -d) and the host of this checkout, bound to `config`. */
 function assertBat(target: string, distro: string | undefined, config: string): void {
 	const text = bat(target);
-	assert.ok(text.startsWith(`@echo off\r\n%SystemRoot%\\System32\\wsl.exe ${distro ? `-d ${distro} ` : ""}-e "`), text);
-	assert.ok(text.endsWith(`" "${root}/src/host.ts" --config-dir "${config}"\r\n`), text);
+	const run = text.split("\r\n").find((line) => line.includes(" -e \""));
+	assert.ok(run?.startsWith(`%SystemRoot%\\System32\\wsl.exe ${distro ? `-d ${distro} ` : ""}-e "`), text);
+	assert.ok(run?.endsWith(`" "${root}/src/host.ts" --config-dir "${config}"`), text);
+	// With a named distribution, a stopped one is never started: the launcher checks first.
+	if (distro) assert.ok(text.includes(`wsl.exe --list --running --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${distro}" >nul || goto stopped\r\n`), text);
+	else assert.ok(text.startsWith(`@echo off\r\n${run}`), text);
 }
 
 test("without cmd.exe on PATH the script finds it in the Windows System32 folder and installs into %USERPROFILE%", () => {
