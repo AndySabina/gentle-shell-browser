@@ -461,8 +461,9 @@ export function sessionHandlers(manager, session, deps) {
 		/** @param {any} params */
 		snapshot: async (params) => {
 			const tabId = await groupTab(params);
-			const ref = typeof params?.ref === "string" ? params.ref : undefined;
+			const ref = params?.ref;
 			// Silently dropped, the caller would think it read the page.
+			if (ref !== undefined && (typeof ref !== "string" || !ref)) throw new Error("snapshot ref must be an element reference like e12.");
 			if (ref !== undefined && params?.full !== undefined) throw new Error("snapshot with ref reads one element; it does not take full.");
 			const snapshot = await cdp.evaluate(tabId, ref !== undefined ? elementTextExpression(ref) : snapshotExpression({ full: params?.full === true }));
 			if (ref !== undefined && !snapshot) throw new Error(`Element reference ${ref} is stale or unknown. Take a new browser_snapshot.`);

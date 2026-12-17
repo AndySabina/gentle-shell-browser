@@ -21,7 +21,14 @@
  * breaks, and for a text field its whole value (never a password's), each at
  * most 6000 characters with its full length. Null when the ref is unknown or
  * the element left the page.
+ *
+ * It has two entry modes, so its result is a union:
+ * - without `ref`, the page snapshot `{ url, title, viewport, elements,
+ *   omitted, offscreen, clipped, iframes, text }`;
+ * - with `ref`, the element text `{ url, title, ref, role, text, length,
+ *   value? }`, where `value` is `{ text, length }`, or null.
  * @param {{ full?: boolean, ref?: string }} [options]
+ * @returns {Record<string, unknown> | null} The page snapshot, the element text, or null.
  */
 function snapshotPage(options) {
 	const full = options?.full === true;
@@ -65,11 +72,8 @@ function snapshotPage(options) {
 			.map(collapse)
 			.filter(Boolean)
 			.join("\n");
-	/** Listed elements whose name was cut. */
-	const cut = new Set();
-
 	/**
-	 * The name of `el`, cut at MAX_NAME; `whole` keeps all of it, with its line breaks.
+	 * The whole name of `el` on one line; `whole` keeps its line breaks.
 	 * @param {Element} el
 	 * @param {boolean} [whole]
 	 */
@@ -87,10 +91,8 @@ function snapshotPage(options) {
 			el.tagName === "INPUT" && ["button", "submit", "reset"].includes(html.type) && html.value,
 		];
 		for (const candidate of candidates) {
-			if (whole && lines(candidate || "")) return lines(candidate);
-			const text = collapse(candidate || "");
-			if (text.length > MAX_NAME) cut.add(el);
-			if (text) return clip(text, MAX_NAME);
+			const text = (whole ? lines : collapse)(candidate || "");
+			if (text) return text;
 		}
 		return "";
 	};
@@ -108,8 +110,7 @@ function snapshotPage(options) {
 		const element = { url: location.href, title: document.title, ref: options.ref, role: roleOf(el), text: name.slice(0, MAX_ELEMENT_TEXT), length: name.length };
 		if (hasValue(el)) {
 			const value = valueOf(/** @type {HTMLInputElement} */ (el));
-			element.value = value.slice(0, MAX_ELEMENT_TEXT);
-			element.valueLength = value.length;
+			element.value = { text: value.slice(0, MAX_ELEMENT_TEXT), length: value.length };
 		}
 		return element;
 	}
@@ -133,6 +134,8 @@ function snapshotPage(options) {
 	const height = window.innerHeight;
 	const inView = (/** @type {DOMRect} */ rect) => rect.right > 0 && rect.bottom > 0 && rect.left < width && rect.top < height;
 	const elements = [];
+	/** Listed elements whose name was cut. */
+	const cut = new Set();
 	let omitted = 0;
 	let offscreen = 0;
 	for (const el of document.querySelectorAll(SELECTOR)) {
@@ -154,8 +157,10 @@ function snapshotPage(options) {
 		refs.set(id, el);
 		const input = /** @type {HTMLInputElement} */ (el);
 		const role = roleOf(el);
+		const name = nameOf(el);
+		if (name.length > MAX_NAME) cut.add(el);
 		/** @type {Record<string, unknown>} */
-		const entry = { ref: id, role, name: nameOf(el) };
+		const entry = { ref: id, role, name: clip(name, MAX_NAME) };
 		if (el.tagName === "INPUT") entry.type = input.type;
 		if (el.tagName === "A") entry.href = /** @type {HTMLAnchorElement} */ (el).href;
 		if (hasValue(el)) entry.value = clip(valueOf(input), MAX_NAME);

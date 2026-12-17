@@ -584,6 +584,17 @@ test("snapshot with ref reads that element's text, and a stale ref fails with th
 	assert.deepEqual(expressions, [elementTextExpression("e20")]);
 });
 
+test("snapshot with a ref that is not an element reference fails without evaluating anything", async () => {
+	const { connections, manager, expressions } = setup();
+	await manager.sync({ token: TOKEN, sessions: [A] });
+	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
+	const handlers = connections.get(A.id)!.handlers;
+	for (const ref of [12, "", null, true, { ref: "e1" }]) {
+		await assert.rejects(handlers.snapshot({ tabId, ref }), { message: "snapshot ref must be an element reference like e12." }, JSON.stringify(ref));
+	}
+	assert.deepEqual(expressions, []);
+});
+
 test("snapshot with ref returns the element text with the page risk attached", async () => {
 	const element = { url: "https://a.test/", title: "A", ref: "e20", role: "div", text: "Dec 3\nWe've updated our list.", length: 29 };
 	const signals = { fields: [{ type: "password", autocomplete: "", name: "", id: "", label: "" }], submits: [], frames: [], headings: [] };

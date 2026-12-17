@@ -206,9 +206,9 @@ test("the element text of a text field adds its whole value, a password is never
 	const agree = field("checkbox", "user-4711", "I agree ".repeat(15));
 	const { scope, result } = snapshot([notes, secret, agree], {});
 	assert.equal(result.clipped, 1);
-	assert.deepEqual(elementText("e1", scope), { url: "https://example.com/", title: "Fake page", ref: "e1", role: "textbox", text: "Notes", length: 5, value: "z".repeat(200), valueLength: 200 });
+	assert.deepEqual(elementText("e1", scope), { url: "https://example.com/", title: "Fake page", ref: "e1", role: "textbox", text: "Notes", length: 5, value: { text: "z".repeat(200), length: 200 } });
 	const password = elementText("e2", scope);
-	assert.equal(password.value, "••••");
+	assert.deepEqual(password.value, { text: "••••", length: 4 });
 	assert.equal(JSON.stringify(password).includes("hunter2"), false);
 	assert.deepEqual(elementText("e3", scope), { url: "https://example.com/", title: "Fake page", ref: "e3", role: "checkbox", text: "I agree ".repeat(15).trim(), length: 119 });
 });

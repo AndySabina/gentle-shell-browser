@@ -45,7 +45,7 @@ interface Snapshot {
 	omitted: number;
 	/** Elements outside the viewport that a default (viewport) snapshot left out. */
 	offscreen?: number;
-	/** Listed elements whose name was cut at 80 characters. */
+	/** Listed elements whose name was cut at the extension's MAX_NAME. */
 	clipped?: number;
 	iframes: number;
 	text: string;
@@ -53,7 +53,7 @@ interface Snapshot {
 	risk?: Risk;
 }
 
-/** The whole name of one element of the latest snapshot, and a text field's value: at most 6000 characters of their full lengths. */
+/** The whole name of one element of the latest snapshot, and a text field's value: each cut at the extension's MAX_ELEMENT_TEXT, with its full length. */
 interface ElementText {
 	url: string;
 	title: string;
@@ -61,8 +61,7 @@ interface ElementText {
 	role: string;
 	text: string;
 	length: number;
-	value?: string;
-	valueLength?: number;
+	value?: { text: string; length: number };
 	risk?: Risk;
 }
 
@@ -292,19 +291,22 @@ export function formatSnapshot(snapshot: Snapshot, details = false): string {
 	if (snapshot.iframes) lines.push(`Note: this page has ${snapshot.iframes} iframe(s); their content is not included.`);
 	if (snapshot.clipped) {
 		const cut = snapshot.clipped === 1 ? "1 name was cut" : `${snapshot.clipped} names were cut`;
-		lines.push(`${cut} at 80 characters (they end in …): call browser_snapshot with ref for one element's full text.`);
+		lines.push(`${cut} (they end in …): call browser_snapshot with ref for one element's full text.`);
 	}
 	lines.push(UNTRUSTED_TEXT, snapshot.text);
 	return lines.join("\n");
 }
 
-/** One element's full text as the model reads it. */
+/**
+ * One element's full text as the model reads it. The name and the value are
+ * JSON strings, one line each, so the page cannot fake a line of its own.
+ */
 export function formatElementText(element: ElementText): string {
 	const size = (text: string, length: number) => (length > text.length ? `first ${text.length} of ${length} characters` : `${length} characters`);
-	const hasValue = element.value !== undefined;
-	const value = hasValue ? `, value ${size(element.value ?? "", element.valueLength ?? 0)}` : "";
-	const lines = [`Page: ${element.title}`, `URL: ${element.url}`, ...riskLines(element), `[${element.ref}] ${element.role}, ${size(element.text, element.length)}${value}.`, UNTRUSTED_ELEMENT_TEXT, element.text];
-	if (hasValue) lines.push("Value:", element.value ?? "");
+	const { value } = element;
+	const valueSize = value ? `, value ${size(value.text, value.length)}` : "";
+	const lines = [`Page: ${element.title}`, `URL: ${element.url}`, ...riskLines(element), `[${element.ref}] ${element.role}, ${size(element.text, element.length)}${valueSize}.`, UNTRUSTED_ELEMENT_TEXT, JSON.stringify(element.text)];
+	if (value) lines.push(`value=${JSON.stringify(value.text)}`);
 	return lines.join("\n");
 }
 
