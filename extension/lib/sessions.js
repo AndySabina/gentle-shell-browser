@@ -9,7 +9,7 @@
 
 import { httpUrl } from "./actions.js";
 import { SessionGroups } from "./group.js";
-import { elementTextExpression, pageRiskExpression, snapshotExpression } from "./page.js";
+import { elementTextExpression, pageRiskExpression, settleExpression, snapshotExpression } from "./page.js";
 import { isRiskyPage, readAnswer } from "./policy.js";
 
 export const HELPER = "dev.gentle.shell";
@@ -484,12 +484,15 @@ export function sessionHandlers(manager, session, deps) {
 			// Silently dropped, the caller would think it read the page.
 			if (ref !== undefined && (typeof ref !== "string" || !ref)) throw new Error("snapshot ref must be an element reference like e12.");
 			if (ref !== undefined && params?.full !== undefined) throw new Error("snapshot with ref reads one element; it does not take full.");
+			// A page that just loaded may still be rendering; a failed wait (the page
+			// navigated meanwhile) reads it anyway and says it may be incomplete.
+			const settled = ref !== undefined || (await cdp.evaluate(tabId, settleExpression()).catch(() => null))?.settled === true;
 			const snapshot = await cdp.evaluate(tabId, ref !== undefined ? elementTextExpression(ref) : snapshotExpression({ full: params?.full === true }));
 			if (ref !== undefined && !snapshot) throw new Error(`Element reference ${ref} is stale or unknown. Take a new browser_snapshot.`);
 			// Content that cannot be read counts as risky.
 			const signals = await cdp.evaluate(tabId, pageRiskExpression()).catch(() => null);
 			const { riskyDomains } = await deps.settings();
-			return { ...snapshot, risk: isRiskyPage(String(snapshot?.url ?? ""), riskyDomains, signals) };
+			return { ...snapshot, ...(settled ? {} : { unsettled: true }), risk: isRiskyPage(String(snapshot?.url ?? ""), riskyDomains, signals) };
 		},
 		/** @param {any} params */
 		screenshot: async (params) => {

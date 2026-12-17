@@ -190,6 +190,8 @@ One limit: Chrome does not paint background tabs, so the agent's **screenshot** 
 
 A page reading (snapshot) covers what fits in the tab's view: up to 80 buttons, links and fields on screen, and the visible text. It also tells the agent how many elements are outside the view, so the agent scrolls, or asks for the whole page with `full: true` (up to 300 elements and more text). Reading only the view keeps each step cheap in tokens. Element names are cut at 80 characters, and the snapshot says how many were cut. When a cut name comes from the element's own text, that text stays in the page text; the agent can always read one element's full text by passing its `ref`.
 
+A page that just loaded may still be drawing itself: many sites show a spinner first and fill in the content a moment later. So the first reading of a page waits until the page shows some text (up to 5 seconds) and stops changing (up to 1.5 seconds more). If the page still shows no text, the reading says the page may still be loading, and the agent reads it again a moment later.
+
 Each element is one short line, such as `[e12] button "Subscribe"`, plus a field's type and value and whether it is checked or disabled. The page text leaves out what those lines already name. Link addresses and screen positions are left out unless the agent asks for them with `details: true`. Screenshots are at most 1024 pixels wide.
 
 ### Watching what it does

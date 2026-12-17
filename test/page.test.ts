@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { elementTextExpression, snapshotExpression } from "../extension/lib/page.js";
+import { elementTextExpression, settleExpression, snapshotExpression } from "../extension/lib/page.js";
 
 const WIDTH = 1000;
 const HEIGHT = 800;
@@ -228,4 +228,108 @@ test("a name of 80 characters is whole, 81 is cut", () => {
 		assert.equal(result.clipped, cut, String(size));
 		assert.equal(result.text, cut ? "y".repeat(size) : "", String(size));
 	}
+});
+
+/**
+ * Runs the settle expression, exactly as it is sent to the page, against a
+ * fake document whose mutations the test fires through `mutate`. `scope`
+ * stands for the page's globalThis, so the change watch persists across runs.
+ */
+function settle(page: { readyState: string; text: string }, options: { quietMs: number; readyMs?: number; maxMs: number }, scope: any = {}) {
+	const observers: (() => void)[] = [];
+	class MutationObserver {
+		callback: () => void;
+		constructor(callback: () => void) {
+			this.callback = callback;
+		}
+		observe() {
+			observers.push(this.callback);
+		}
+	}
+	const document = {
+		get readyState() {
+			return page.readyState;
+		},
+		body: {
+			get innerText() {
+				return page.text;
+			},
+		},
+	};
+	const run = new Function("document", "MutationObserver", "performance", "setTimeout", "globalThis", `return ${settleExpression(options)};`);
+	const result: Promise<{ settled: boolean; waitedMs: number }> = run(document, MutationObserver, performance, setTimeout, scope);
+	const mutate = () => {
+		for (const observer of observers) observer();
+	};
+	return { result, mutate, scope };
+}
+
+const after = (ms: number, fn: () => void) => new Promise<void>((resolve) => setTimeout(() => (fn(), resolve()), ms));
+
+test("settle waits until an empty page shows text and stops changing", async () => {
+	const page = { readyState: "complete", text: "" };
+	const { result, mutate } = settle(page, { quietMs: 60, readyMs: 1000, maxMs: 2000 });
+	await after(40, () => {
+		page.text = "Updates";
+		mutate();
+	});
+	await after(40, mutate);
+	const { settled, waitedMs } = await result;
+	assert.equal(settled, true);
+	assert.ok(waitedMs >= 140 && waitedMs < 2000, String(waitedMs));
+});
+
+test("settle waits while the document is still loading, even with text", async () => {
+	const page = { readyState: "loading", text: "Header" };
+	const { result } = settle(page, { quietMs: 20, readyMs: 1000, maxMs: 2000 });
+	await after(120, () => {
+		page.readyState = "interactive";
+	});
+	const { settled, waitedMs } = await result;
+	assert.equal(settled, true);
+	assert.ok(waitedMs >= 120 && waitedMs < 2000, String(waitedMs));
+});
+
+test("settle stops waiting for quiet readyMs after a page that keeps changing became readable", async () => {
+	const page = { readyState: "complete", text: "Ticker" };
+	const { result, mutate } = settle(page, { quietMs: 60, readyMs: 200, maxMs: 2000 });
+	const timer = setInterval(mutate, 10);
+	const { settled, waitedMs } = await result.finally(() => clearInterval(timer));
+	assert.equal(settled, true);
+	assert.ok(waitedMs >= 200 && waitedMs < 600, String(waitedMs));
+});
+
+test("settle gives up after maxMs on a page that stays empty, and later calls on that document do not wait again", async () => {
+	const page = { readyState: "complete", text: " \n " };
+	const first = settle(page, { quietMs: 20, readyMs: 100, maxMs: 150 });
+	const { settled, waitedMs } = await first.result;
+	assert.equal(settled, false);
+	assert.ok(waitedMs >= 150 && waitedMs < 600, String(waitedMs));
+	assert.deepEqual(await settle(page, { quietMs: 20, readyMs: 100, maxMs: 150 }, first.scope).result, { settled: false, waitedMs: 0 });
+	// A fresh document waits again.
+	assert.ok((await settle(page, { quietMs: 20, readyMs: 100, maxMs: 150 }).result).waitedMs >= 150);
+});
+
+test("settle does not wait again on a page it already saw readable, even while it keeps changing", async () => {
+	const page = { readyState: "complete", text: "Article" };
+	const first = settle(page, { quietMs: 60, readyMs: 1000, maxMs: 2000 });
+	assert.equal((await first.result).settled, true);
+	const again = settle(page, { quietMs: 60, readyMs: 1000, maxMs: 2000 }, first.scope);
+	again.mutate();
+	assert.deepEqual(await again.result, { settled: true, waitedMs: 0 });
+});
+
+test("settle waits again when a page it saw readable empties (an in-page route change)", async () => {
+	const page = { readyState: "complete", text: "Article" };
+	const first = settle(page, { quietMs: 20, readyMs: 1000, maxMs: 2000 });
+	await first.result;
+	page.text = "";
+	const again = settle(page, { quietMs: 20, readyMs: 1000, maxMs: 2000 }, first.scope);
+	await after(80, () => {
+		page.text = "Next page";
+		again.mutate();
+	});
+	const { settled, waitedMs } = await again.result;
+	assert.equal(settled, true);
+	assert.ok(waitedMs >= 80, String(waitedMs));
 });

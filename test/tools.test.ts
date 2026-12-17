@@ -217,6 +217,15 @@ test("browser_snapshot forwards full and points at what it left out", async () =
 	assert.equal(none.content[0].text.includes("outside the view"), false);
 });
 
+test("browser_snapshot says when the page showed no text yet, before the page text, and only then", async () => {
+	const NOTE = "The page showed no text yet after waiting 5 seconds; it may still be loading: take another browser_snapshot in a moment.";
+	const unsettled = (await setup(async () => ({ ...SNAPSHOT, unsettled: true })).run("browser_snapshot", { tabId: 5 })).content[0].text.split("\n");
+	assert.equal(unsettled[3], NOTE);
+	assert.equal(unsettled[4], "Elements (4 shown, 2 omitted):");
+	const settled = (await setup(async () => SNAPSHOT).run("browser_snapshot", { tabId: 5 })).content[0].text;
+	assert.equal(settled.includes("no text yet"), false);
+});
+
 test("browser_snapshot points at the full text when names were cut, and only then", async () => {
 	const lines = async (clipped: number) => (await setup(async () => ({ ...SNAPSHOT, clipped })).run("browser_snapshot", { tabId: 5 })).content[0].text.split("\n");
 	const cut = await lines(2);
