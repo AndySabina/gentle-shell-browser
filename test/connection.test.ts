@@ -494,17 +494,20 @@ test("close during the slow wait cancels the retry", async () => {
 	}
 });
 
-test("a refusal that is both distrusted and closed with 4401 schedules one retry, not two", async () => {
+test("a refusal that is both distrusted and closed with 4401 doubles the wait once, not twice", async () => {
 	const fake = await fakeServer((socket) => {
 		socket.send(JSON.stringify({ kind: "welcome" }));
 		socket.close(4401, "unauthorized");
 	});
-	const { connection } = extension({}, undefined, { min: 200, max: 200 });
+	// Different min and max: a second refuse() for the same failure would double the wait again.
+	const { connection, starts } = timedExtension({ min: 100, max: 400 });
 	try {
 		connection.open({ port: fake.port, token: TOKEN, sessionId: SESSION });
-		await sleep(700);
-		const connections = fake.connections();
-		assert.ok(connections >= 3 && connections <= 4, `connections: ${connections}`);
+		await waitUntil(() => starts.length === 3, 3000);
+		const gaps = starts.slice(1).map((start, i) => start - starts[i]);
+		for (const [i, expected] of [100, 200].entries()) {
+			assert.ok(gaps[i] >= expected * 0.8 && gaps[i] < expected + 80, `gap ${i}: ${gaps[i]} ms, expected about ${expected}`);
+		}
 	} finally {
 		connection.close();
 		await fake.close();
