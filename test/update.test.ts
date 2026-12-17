@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { EXTENSION_ID } from "../src/host.ts";
+import { EXTENSION_ID, MessageReader } from "../src/host.ts";
 import { buildId, hostBinding, installExtension, REPO_EXTENSION_DIR, recordedTarget } from "../src/update.ts";
 
 // The tests without an injected platform describe the WSL install, whatever system runs them,
@@ -168,7 +168,11 @@ test("installExtension writes the native host files next to the target and regis
 	const hostDir = `${targetDir}-host`;
 	const hostDirWindows = `C:\\win${hostDir.replaceAll("/", "\\")}`;
 	assert.deepEqual(result, { build: buildId(sourceDir), targetDir, hostDir, registered: true });
-	assert.deepEqual(readdirSync(hostDir).sort(), ["dev.gentle.shell.json", "gentle-shell-host.bat"]);
+	assert.deepEqual(readdirSync(hostDir).sort(), ["dev.gentle.shell.json", "gentle-shell-host.bat", "wsl-stopped.msg"]);
+	// The reply the launcher prints for a stopped distribution: one native message, byte for byte.
+	const reply = readFileSync(join(hostDir, "wsl-stopped.msg"));
+	assert.deepEqual(reply, Buffer.concat([Buffer.from([23, 0, 0, 0]), Buffer.from('{"error":"wsl-stopped"}')]));
+	assert.deepEqual(new MessageReader().push(reply), [{ error: "wsl-stopped" }]);
 	const manifest = {
 		name: "dev.gentle.shell",
 		description: "Gentle Shell browser bridge",
@@ -177,7 +181,8 @@ test("installExtension writes the native host files next to the target and regis
 		allowed_origins: [`chrome-extension://${EXTENSION_ID}/`],
 	};
 	assert.equal(readFileSync(join(hostDir, "dev.gentle.shell.json"), "utf8"), `${JSON.stringify(manifest, null, 2)}\n`);
-	assert.equal(readFileSync(join(hostDir, "gentle-shell-host.bat"), "utf8"), `@echo off\r\n%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "${configDir}"\r\n`);
+	const bat = readFileSync(join(hostDir, "gentle-shell-host.bat"), "utf8");
+	assert.ok(bat.includes(`\r\n%SystemRoot%\\System32\\wsl.exe --list --running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto stopped\r\n:run\r\n%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "${configDir}"\r\nexit /b %ERRORLEVEL%\r\n:stopped\r\ntype "%~dp0wsl-stopped.msg" 2>nul\r\n`), bat);
 	assert.deepEqual(registered, [`${hostDirWindows}\\dev.gentle.shell.json`]);
 });
 
@@ -233,6 +238,8 @@ test("hostBinding reports bound when the recorded helper reads this config folde
 	const targetDir = join(scratch(), "gentle-shell-chrome");
 	const configDir = scratch();
 	installExtension({ sourceDir, targetDir, configDir, deps: hostDeps(() => undefined, process.execPath).deps });
+	// The WSL helper folder also holds the stopped reply; the binding still comes from the launcher.
+	assert.deepEqual(readdirSync(`${targetDir}-host`).sort(), ["dev.gentle.shell.json", "gentle-shell-host.bat", "wsl-stopped.msg"]);
 	assert.deepEqual(hostBinding(configDir), { state: "bound", hostDir: `${targetDir}-host` });
 	const link = join(scratch(), "gentle-chrome");
 	symlinkSync(configDir, link);
@@ -327,6 +334,8 @@ test("installExtension outside a Windows drive keeps a helper without -d when th
 	const targetDir = join(scratch(), "gentle-shell-chrome");
 	withDistroEnv(undefined, () => installExtension({ sourceDir, targetDir, configDir: scratch(), deps: rootDeps("/").deps }));
 	assert.match(batOf(targetDir), /System32\\wsl\.exe -e "/);
+	// No distribution to check, so no stopped reply to print.
+	assert.deepEqual(readdirSync(`${targetDir}-host`).sort(), ["dev.gentle.shell.json", "gentle-shell-host.bat"]);
 });
 
 /** Every file and folder under `dir` with the bytes of each file, to prove a run changed nothing. */

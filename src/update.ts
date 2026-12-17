@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, re
 import { homedir, userInfo } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EXTENSION_ID, HOST_NAME, type HostManifest, nativeHostFiles, posixHostFiles, windowsHostFiles } from "./host.ts";
+import { EXTENSION_ID, HOST_NAME, type HostManifest, nativeHostFiles, posixHostFiles, WSL_STOPPED_FILE, windowsHostFiles } from "./host.ts";
 import { currentPlatform, defaultTarget, nativeHostDirs, type Platform } from "./platform.ts";
 import { configDir } from "./token.ts";
 
@@ -237,6 +237,8 @@ interface NativeHost {
 	manifest: HostManifest;
 	launcherName: string;
 	launcher: string;
+	/** Other files the launcher reads from its own folder, by name. */
+	extras?: Record<string, Buffer>;
 	/** Points Chrome at the manifest; true when that changed anything. */
 	register(): boolean;
 }
@@ -248,7 +250,7 @@ function wslHost(hostDir: string, configDir: string, deps: InstallDeps): NativeH
 	const distro = deps.distro ?? (process.env.WSL_DISTRO_NAME || distroFromRoot(toWindows("/")));
 	// Without -d, wsl.exe starts the default distribution, which may not hold this checkout or this Node.
 	if (!distro && registersByDefault(hostDir)) throw new Error(UNKNOWN_DISTRO);
-	const { manifest, bat } = nativeHostFiles({
+	const { manifest, bat, stoppedReply } = nativeHostFiles({
 		nodePath: deps.nodePath ?? process.execPath,
 		hostScript: deps.hostScript ?? HOST_SCRIPT,
 		extensionId: EXTENSION_ID,
@@ -260,6 +262,8 @@ function wslHost(hostDir: string, configDir: string, deps: InstallDeps): NativeH
 		manifest,
 		launcherName: HOST_BAT,
 		launcher: bat,
+		// The reply the launcher prints while its distribution is stopped.
+		extras: stoppedReply ? { [WSL_STOPPED_FILE]: stoppedReply } : undefined,
 		register: () => {
 			const defaults = registersByDefault(hostDir);
 			const query = deps.queryRegistry ?? (defaults ? queryRegistry : undefined);
@@ -359,6 +363,8 @@ export function installExtension(options: { sourceDir: string; targetDir: string
 	writeRecord(options.configDir, targetDir);
 	if (options.durableDir !== undefined && resolve(options.durableDir) !== resolve(options.configDir)) writeRecord(options.durableDir, targetDir);
 	mkdirSync(hostDir, { recursive: true });
+	// The files the launcher reads go first: an install that stops partway never leaves a launcher without them.
+	for (const [name, bytes] of Object.entries(host.extras ?? {})) writeFileSync(join(hostDir, name), bytes);
 	writeFileSync(join(hostDir, HOST_MANIFEST), manifestText(host.manifest));
 	const launcher = join(hostDir, host.launcherName);
 	writeFileSync(launcher, host.launcher, { mode: 0o755 });
