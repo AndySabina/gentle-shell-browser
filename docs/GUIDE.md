@@ -108,7 +108,7 @@ The helper must read the same config folder as your Gentle Shell sessions: the t
 
 The install never deletes anything. It writes only the extension folder, the helper folder next to it (`-host`), its records in the config folder and the helper's registration, and it refuses a non-empty folder that is not an earlier copy of the extension. At the end it prints the folder to load in Chrome.
 
-On WSL2 you can run the script from inside a Gentle Shell session too. There `PATH` may lack the Windows folders and `WSL_DISTRO_NAME` is unset, so the script finds `cmd.exe` or `powershell.exe` in `C:\Windows\System32`, and the helper starts the WSL distribution that `wslpath -w /` names; the script prints which one. If it cannot tell and the folder is on a Windows drive, it stops before writing: run it again with `WSL_DISTRO_NAME` set to the name `wsl.exe -l -q` lists.
+On WSL2 you can run the script from inside a Gentle Shell session too. There `PATH` may lack the Windows folders and `WSL_DISTRO_NAME` is unset, so the script finds `cmd.exe` or `powershell.exe` in `C:\Windows\System32`, and the helper runs in the WSL distribution that `wslpath -w /` names (only while it is running: Chrome never starts it); the script prints which one. If it cannot tell and the folder is on a Windows drive, it stops before writing: run it again with `WSL_DISTRO_NAME` set to the name `wsl.exe -l -q` lists.
 
 The helper starts the Node that ran the install. If a Gentle Shell reinstall or Node upgrade removes it, the session says so when it starts and in `/browser status`; run `/browser update` to rewrite the helper with the session's Node.
 

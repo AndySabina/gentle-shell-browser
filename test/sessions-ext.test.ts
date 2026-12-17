@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { TabGroup } from "../extension/lib/group.js";
 import { elementTextExpression, pageRiskExpression, snapshotExpression } from "../extension/lib/page.js";
 import { isRiskyPage } from "../extension/lib/policy.js";
-import { INVALID_REPLY, parseDiscovery, SessionManager, sessionHandlers } from "../extension/lib/sessions.js";
+import { HELPER_MISSING, helperFromReply, INVALID_REPLY, isWslStopped, parseDiscovery, SessionManager, sessionHandlers } from "../extension/lib/sessions.js";
 
 const TOKEN = "T".repeat(43);
 const A = { id: "session-aaaaaaaaaa", name: "alpha", port: 48733 };
@@ -827,4 +827,25 @@ test("a session that ended while the worker was down gets its incognito group en
 	assert.deepEqual(chrome.groups.map((g) => g.title), ["Gentle · alpha", "Gentle · beta (ended)", "Gentle · alpha · incognito", "Gentle · beta · incognito (ended)"]);
 	assert.deepEqual(chrome.storage.groups, { [A.id]: 10 });
 	assert.deepEqual(chrome.storage.incognitoGroups, { [A.id]: 12 });
+});
+
+test("isWslStopped recognizes only the WSL launcher's wsl-stopped reply", () => {
+	assert.equal(isWslStopped({ error: "wsl-stopped" }), true);
+	assert.equal(isWslStopped({ error: "unknown request" }), false);
+	assert.equal(isWslStopped({ token: TOKEN, sessions: [] }), false);
+	assert.equal(isWslStopped("wsl-stopped"), false);
+	assert.equal(isWslStopped(null), false);
+	assert.equal(isWslStopped(undefined), false);
+});
+
+test("helperFromReply maps a wsl-stopped reply to the wsl-stopped state and any other failure to helper-missing", () => {
+	assert.deepEqual(helperFromReply({ error: "wsl-stopped" }), {
+		state: "wsl-stopped",
+		error: "WSL is not running, and Chrome no longer starts it. Gentle Shell sessions connect within 30 seconds once WSL runs.",
+	});
+	for (const reply of [undefined, null, "text", 42, { error: "unknown request" }])
+		assert.deepEqual(helperFromReply(reply), { state: "helper-missing", error: HELPER_MISSING }, String(reply));
+	assert.equal(HELPER_MISSING, "Gentle Shell helper not installed — run scripts/install-extension.sh once");
+	// A discovery reply goes on to parseDiscovery.
+	assert.equal(helperFromReply({ token: TOKEN, sessions: [] }), undefined);
 });

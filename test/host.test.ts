@@ -5,8 +5,8 @@ import { chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { after, test } from "node:test";
-import { parseDiscovery } from "../extension/lib/sessions.js";
-import { encodeMessage, extensionIdFromKey, handleRequest, hostConfigDir, MessageReader, nativeHostFiles, posixHostFiles, windowsHostFiles } from "../src/host.ts";
+import { parseDiscovery, WSL_STOPPED as EXTENSION_WSL_STOPPED } from "../extension/lib/sessions.js";
+import { encodeMessage, extensionIdFromKey, handleRequest, hostConfigDir, MessageReader, nativeHostFiles, posixHostFiles, WSL_STOPPED, WSL_STOPPED_FILE, windowsHostFiles } from "../src/host.ts";
 import { newSessionId, writeSessionRecord } from "../src/sessions.ts";
 import { loadOrCreateToken } from "../src/token.ts";
 
@@ -88,6 +88,58 @@ test("any other request is unknown", () => {
 	assert.deepEqual(handleRequest(null, dir), { error: "unknown request" });
 });
 
+test("the WSL launcher answers wsl-stopped instead of starting a stopped distribution", () => {
+	const { bat, stoppedReply } = nativeHostFiles({
+		nodePath: "/usr/bin/node",
+		hostScript: "/home/me/chrome/src/host.ts",
+		extensionId: "abcdefghijklmnopabcdefghijklmnop",
+		hostDirWindows: "C:\\Users\\me\\gentle-shell-chrome-host",
+		distro: "Ubuntu-24.04",
+		configDir: "/home/me/.config/gentle-chrome",
+	});
+	// wsl.exe --list --running only reads the state; the distribution starts only on the running branch.
+	const lines = bat.split("\r\n");
+	assert.equal(lines.filter((line) => line.includes("wsl.exe -d ")).length, 1);
+	const at = (line: string) => {
+		const index = lines.indexOf(line);
+		assert.notEqual(index, -1, `missing line: ${line}\n${bat}`);
+		return index;
+	};
+	const runLine = lines.findIndex((line) => line.includes("wsl.exe -d Ubuntu-24.04 "));
+	// The checks read nul, never the native message on stdin that the helper still has to read.
+	// A wsl.exe that ignores WSL_UTF8 (UTF-16 output) matches no distribution at all: the helper runs as before.
+	assert.ok(at('%SystemRoot%\\System32\\wsl.exe --list --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto run') < at(":run"));
+	assert.equal(at(":run"), runLine - 1);
+	assert.ok(at('%SystemRoot%\\System32\\wsl.exe --list --running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto stopped') < runLine);
+	// A stopped distribution gets the prebuilt reply file installed next to the launcher, printed as it is.
+	// Without that file the launcher answers nothing: it never falls back to starting WSL.
+	assert.equal(WSL_STOPPED_FILE, "wsl-stopped.msg");
+	assert.deepEqual(lines.slice(at(":stopped")), [":stopped", 'type "%~dp0wsl-stopped.msg" 2>nul', ""]);
+	assert.equal(bat.includes("goto run\r\n:stopped") || /powershell/i.test(bat), false, bat);
+	// The file holds exactly one native message: the 4-byte length, then the JSON.
+	assert.ok(stoppedReply);
+	assert.equal(stoppedReply.length, 27);
+	assert.deepEqual(stoppedReply, encodeMessage({ error: "wsl-stopped" }));
+	assert.deepEqual(new MessageReader().push(stoppedReply), [{ error: "wsl-stopped" }]);
+	assert.equal(WSL_STOPPED, "wsl-stopped");
+	assert.equal(EXTENSION_WSL_STOPPED, WSL_STOPPED);
+});
+
+test("the WSL launcher matches the distribution literally and as a whole line", () => {
+	const base = { nodePath: "/n", hostScript: "/h.ts", extensionId: "abcdefghijklmnopabcdefghijklmnop", hostDirWindows: "C:\\x", configDir: "/c" };
+	for (const distro of ["Debian.12", "Ubuntu-24.04", "Ubuntu_x"]) {
+		const bat = nativeHostFiles({ ...base, distro }).bat;
+		assert.ok(bat.includes(`--running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${distro}" >nul || goto stopped\r\n`), bat);
+		assert.equal(bat.split("\r\n").filter((line) => line.includes(`wsl.exe -d ${distro} -e "/n"`)).length, 1);
+	}
+});
+
+test("the WSL launcher keeps the helper's exit code on the run path", () => {
+	const base = { nodePath: "/n", hostScript: "/h.ts", extensionId: "abcdefghijklmnopabcdefghijklmnop", hostDirWindows: "C:\\x", configDir: "/c" };
+	const lines = nativeHostFiles({ ...base, distro: "Ubuntu" }).bat.split("\r\n");
+	assert.equal(lines[lines.findIndex((line) => line.includes("wsl.exe -d Ubuntu ")) + 1], "exit /b %ERRORLEVEL%");
+});
+
 test("nativeHostFiles builds the Chrome host manifest and a CRLF batch file with an unquoted distro", () => {
 	const options = {
 		nodePath: "/usr/bin/node",
@@ -104,8 +156,23 @@ test("nativeHostFiles builds the Chrome host manifest and a CRLF batch file with
 			type: "stdio",
 			allowed_origins: ["chrome-extension://abcdefghijklmnopabcdefghijklmnop/"],
 		},
-		bat: '@echo off\r\n%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"\r\n',
+		bat: [
+			"@echo off",
+			"setlocal",
+			"set WSL_UTF8=1",
+			'%SystemRoot%\\System32\\wsl.exe --list --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto run',
+			'%SystemRoot%\\System32\\wsl.exe --list --running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto stopped',
+			":run",
+			'%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"',
+			"exit /b %ERRORLEVEL%",
+			":stopped",
+			'type "%~dp0wsl-stopped.msg" 2>nul',
+			"",
+		].join("\r\n"),
+		stoppedReply: encodeMessage({ error: "wsl-stopped" }),
 	});
+	// Without a distro there is nothing to check, so no reply file either.
+	assert.deepEqual(Object.keys(nativeHostFiles({ ...options, distro: "" })).sort(), ["bat", "manifest"]);
 	assert.equal(nativeHostFiles({ ...options, distro: "" }).bat, '@echo off\r\n%SystemRoot%\\System32\\wsl.exe -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"\r\n');
 	// A folder with spaces stays one quoted argument.
 	assert.match(nativeHostFiles({ ...options, distro: "", configDir: "/home/me/my config" }).bat, / --config-dir "\/home\/me\/my config"\r\n$/);
