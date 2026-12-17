@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Actions, elementFactsExpression, focusedValueExpression, hitTestExpression } from "../extension/lib/actions.js";
 import { Debugger } from "../extension/lib/cdp.js";
+import { NavGuard } from "../extension/lib/navguard.js";
 import { pageInfoExpression, pageRiskExpression, resolveRefExpression } from "../extension/lib/page.js";
 import { DEFAULT_RISKY_DOMAINS } from "../extension/lib/policy.js";
 import { openChatExpression } from "../extension/lib/whatsapp.js";
@@ -30,7 +31,6 @@ interface SetupOptions {
 	inGroup?: (tabId: number) => boolean | Promise<boolean>;
 	/** Answers of the hit test before each press, in order; true when missing. */
 	hits?: boolean[];
-	unguarded?: { url: string };
 	/** What the page risk probe reports, or a function of the page URL; a harmless page when missing. */
 	signals?: unknown;
 	/** Saved decisions; saving one updates this object. */
@@ -45,6 +45,10 @@ interface SetupOptions {
 	allowed?: string[];
 	/** Whether a tab is incognito; the Actions default when missing. */
 	incognito?: (tabId: number) => boolean | Promise<boolean>;
+	/** Use the real navigation guard on this fake debugger instead of the recording fake. */
+	realGuard?: boolean;
+	/** What Page.getNavigationHistory returns. */
+	history?: { currentIndex: number; entries: { id: number; url: string }[] };
 }
 
 const harmlessPage = { fields: [], submits: ["Next"], frames: [], headings: ["Results"] };
@@ -61,14 +65,28 @@ function setup(options: SetupOptions = {}) {
 		["e99", null],
 	]);
 	const probes: string[] = [];
+	const listeners = new Map<string, Set<(tabId: number, params: any) => unknown>>();
+	/** Fires a CDP event on the tab, as Chrome would. */
+	const fire = (method: string, params: unknown) => {
+		for (const listener of listeners.get(method) ?? []) listener(TAB, params);
+	};
 	const cdp = {
 		async send(tabId: number, method: string, params: any = {}) {
 			log.push(params.type ? `${method} ${params.type}` : method);
 			sent.push({ tabId, method, params });
 			options.onSend?.(method, params);
 			if (method === "Page.navigate") page.url = params.url;
+			if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "MAIN", url: page.url } } };
+			if (method === "Page.getNavigationHistory" && options.history) return options.history;
 			return {};
 		},
+		on(method: string, listener: (tabId: number, params: any) => unknown) {
+			let set = listeners.get(method);
+			if (!set) listeners.set(method, (set = new Set()));
+			set.add(listener);
+			return () => set.delete(listener);
+		},
+		isAttached: () => true,
 		async evaluate(_tabId: number, expression: string) {
 			if (expression === pageInfoExpression()) {
 				log.push("info");
@@ -161,11 +179,6 @@ function setup(options: SetupOptions = {}) {
 		async stop() {
 			log.push("guard stop");
 		},
-		unguarded() {
-			const found = options.unguarded;
-			options.unguarded = undefined;
-			return found;
-		},
 	};
 	const rules = options.rules ?? {};
 	const saved: string[][] = [];
@@ -178,12 +191,14 @@ function setup(options: SetupOptions = {}) {
 	const allowList = async () => options.allowed ?? [];
 	const incognitoAsked: number[] = [];
 	const incognito = options.incognito;
+	const navGuard = options.realGuard ? new NavGuard({ cdp, settings, approve: (request: any) => approve(request), saveRule, graceMs: 0 }) : undefined;
 	const actions = new Actions({
-		cdp, overlay, sleep, settings, approve, guard, inGroup, saveRule, allowList,
+		cdp, overlay, sleep, settings, approve, guard: navGuard ?? guard, inGroup, saveRule, allowList,
 		...(incognito ? { incognito: async (tabId: number) => (incognitoAsked.push(tabId), incognito(tabId)) } : {}),
 	});
 	const input = () => sent.filter((entry) => entry.method.startsWith("Input."));
-	return { actions, log, sent, moves, page, input, requests, guarded, probes, saved, rules, incognitoAsked };
+	const navigations = () => sent.filter((entry) => entry.method === "Page.navigate").map((entry) => entry.params.url);
+	return { actions, log, sent, moves, page, input, requests, guarded, probes, saved, rules, incognitoAsked, fire, navigations };
 }
 
 const mouse = (x: number, y: number) => [
@@ -658,25 +673,95 @@ test("a target that is still covered after resolving again sends no input", asyn
 	}
 });
 
-// F2: a page change that skipped the guard is reported.
+// #21: page changes the navigation guard cannot pause, through the real guard.
 
-test("a page change that skipped the approval check is reported and the label warns", async () => {
-	const cached = "https://example.com/cached";
-	const { actions, moves, page } = setup({
-		unguarded: { url: cached },
+const CACHED = "https://other.test/cached";
+const KEEP = `keep ${CACHED} open in tab ${TAB}`;
+
+/** A click whose release makes the page change to `url`: in the same document, or restored from the back-forward cache. */
+function pageChange(options: SetupOptions, url: string, sameDocument: boolean) {
+	const env = setup({
+		...options,
+		realGuard: true,
 		onSend: (_method, params) => {
-			if (params.type === "mouseReleased") page.url = cached;
+			if (params.type !== "mouseReleased") return;
+			env.page.url = url;
+			if (sameDocument) env.fire("Page.navigatedWithinDocument", { frameId: "MAIN", url });
+			else env.fire("Page.frameNavigated", { frame: { id: "MAIN", url }, type: "BackForwardCacheRestore" });
 		},
 	});
-	const result = await actions.click({ tabId: TAB, ref: "e1" });
-	assert.deepEqual(result, { url: cached, title: "Example", urlChanged: true, unguardedNavigation: { url: cached } });
-	assert.equal(moves.at(-1)!.label, "Page changed without approval → example.com/cached");
+	return env;
+}
 
-	const back = setup({ level: "never", unguarded: { url: "https://example.com/prev" } });
-	back.actions.cdp.send = async (_tabId: number, method: string) => (method === "Page.getNavigationHistory" ? { currentIndex: 1, entries: [{ id: 7, url: "https://example.com/prev" }, { id: 8, url: "https://example.com/" }] } : {});
-	const went = await back.actions.navigate({ tabId: TAB, action: "back" });
-	assert.deepEqual(went.unguardedNavigation, { url: "https://example.com/prev" });
-	assert.equal(back.moves.at(-1)!.label, "Page changed without approval → example.com/prev");
+test("S2: an in-page route change after a click returns the new address with no extra approval or note", async () => {
+	const url = "https://example.com/updates?id=725943027795860";
+	const { actions, requests, moves, navigations } = pageChange({ level: "always" }, url, true);
+	const result = await actions.click({ tabId: TAB, ref: "e1" });
+	assert.deepEqual(result, { url, title: "Example", urlChanged: true });
+	assert.deepEqual(requests.map((request) => request.kind), ["action"]);
+	assert.equal(moves.at(-1)!.label, "URL changed → example.com/updates");
+	assert.deepEqual(navigations(), []);
+});
+
+test("S1: navigate back to an approved in-page entry asks once and returns with no note", async () => {
+	const prev = "https://example.com/prev";
+	const env = setup({
+		realGuard: true,
+		history: { currentIndex: 1, entries: [{ id: 7, url: prev }, { id: 8, url: "https://example.com/" }] },
+		onSend: (method) => {
+			if (method !== "Page.navigateToHistoryEntry") return;
+			env.page.url = prev;
+			env.fire("Page.navigatedWithinDocument", { frameId: "MAIN", url: prev });
+		},
+	});
+	const went = await env.actions.navigate({ tabId: TAB, action: "back" });
+	assert.deepEqual(went, { url: prev, title: "Example" });
+	assert.deepEqual(env.requests.map((request) => request.title), [`go back to ${prev} in tab ${TAB}`]);
+	assert.equal(env.moves.at(-1)!.label, "Navigate · back");
+});
+
+test("S3: a back-forward cache restore after a click is allowed without asking in never mode, with no note", async () => {
+	const { actions, requests, moves, navigations } = pageChange({ level: "never" }, CACHED, false);
+	const result = await actions.click({ tabId: TAB, ref: "e1" });
+	assert.deepEqual(result, { url: CACHED, title: "Example", urlChanged: true });
+	assert.deepEqual(requests, []);
+	assert.equal(moves.at(-1)!.label, "URL changed → other.test/cached");
+	assert.deepEqual(navigations(), []);
+});
+
+test("S3: always asks for a back-forward cache restore after the click; allowed, the click returns normally", async () => {
+	const { actions, requests, navigations } = pageChange({ level: "always" }, CACHED, false);
+	const result = await actions.click({ tabId: TAB, ref: "e1" });
+	assert.deepEqual(result, { url: CACHED, title: "Example", urlChanged: true });
+	assert.deepEqual(requests.map((request) => [request.kind, request.title]), [["action", 'click "Save" on example.com'], ["navigate", KEEP]]);
+	assert.deepEqual(navigations(), []);
+});
+
+test("S3: a denied back-forward cache restore sends the tab back and fails the click; nothing else runs", async () => {
+	const { actions, requests, navigations, log, page, probes } = pageChange({ level: "always", approve: (request: any) => request.kind === "action" }, CACHED, false);
+	await assert.rejects(actions.click({ tabId: TAB, ref: "e1" }), { message: `The user did not approve: keep ${CACHED} open. The tab went back to the previous page.` });
+	assert.deepEqual(requests.map((request) => request.title), ['click "Save" on example.com', KEEP]);
+	assert.deepEqual(navigations(), ["https://example.com/"]);
+	assert.equal(page.url, "https://example.com/");
+	// The page is not read again after the press: no page info, no risk probe.
+	assert.deepEqual(log.slice(log.indexOf("Input.dispatchMouseEvent mouseReleased")).filter((entry) => entry === "info" || entry.startsWith("Input.")), ["Input.dispatchMouseEvent mouseReleased"]);
+	assert.deepEqual(probes, ["https://example.com/"]);
+});
+
+test("S3: a saved deny for the restored site fails navigate without asking and sends the tab back", async () => {
+	const env = setup({
+		level: "remember",
+		rules: { "other.test": { navigate: "deny" }, "example.com": { navigate: "allow" } },
+		realGuard: true,
+		onSend: (method, params) => {
+			if (method === "Page.navigate" && params.url === "https://example.com/next") env.fire("Page.frameNavigated", { frame: { id: "MAIN", url: CACHED }, type: "BackForwardCacheRestore" });
+		},
+	});
+	await assert.rejects(env.actions.navigate({ tabId: TAB, url: "https://example.com/next" }), {
+		message: `The user did not approve: keep ${CACHED} open (saved rule: deny navigate on other.test). The tab went back to the previous page.`,
+	});
+	assert.deepEqual(env.requests, []);
+	assert.deepEqual(env.navigations(), ["https://example.com/next", "https://example.com/"]);
 });
 
 // Nit: one action at a time, across all tabs.
