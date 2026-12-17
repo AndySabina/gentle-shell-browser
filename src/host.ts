@@ -27,6 +27,12 @@ export function extensionIdFromKey(base64Der: string): string {
 /** The id fixed by the "key" in extension/manifest.json. */
 export const EXTENSION_ID = "gcbchempcjebjgkmonbaheclgfnklgkp";
 
+/** The WSL launcher's reply when its distribution is not running: it answers instead of starting it. */
+export const WSL_STOPPED = "wsl-stopped";
+
+/** The file next to the WSL launcher holding the wsl-stopped reply as one native message, printed with `type`. */
+export const WSL_STOPPED_FILE = "wsl-stopped.msg";
+
 /** A native message: 4-byte little-endian length, then UTF-8 JSON. */
 export function encodeMessage(message: unknown): Buffer {
 	const body = Buffer.from(JSON.stringify(message), "utf8");
@@ -103,10 +109,14 @@ function checkBatchPaths(paths: string[], configDir: string): void {
 	if (configDir.endsWith("\\")) throw new Error(`Unsafe path for the native host: ${configDir}`);
 }
 
-/** The host manifest Chrome reads from the registry path, and the .bat it points at. */
+/**
+ * The host manifest Chrome reads from the registry path, the .bat it points at and,
+ * with a distro, the reply the .bat prints from WSL_STOPPED_FILE next to it.
+ */
 export function nativeHostFiles(options: { nodePath: string; hostScript: string; extensionId: string; hostDirWindows: string; distro: string; configDir: string }): {
 	manifest: HostManifest;
 	bat: string;
+	stoppedReply?: Buffer;
 } {
 	// wsl.exe keeps quotes as part of the -d value, so the name goes unquoted.
 	if (options.distro && !/^[A-Za-z0-9._-]+$/.test(options.distro)) throw new Error(`Invalid WSL distribution name: ${options.distro}`);
@@ -114,11 +124,33 @@ export function nativeHostFiles(options: { nodePath: string; hostScript: string;
 	// The host starts in a Windows working folder, where a relative folder means something else.
 	if (!options.configDir.startsWith("/")) throw new Error(`Native host config folder must be an absolute path: ${options.configDir}`);
 	const distro = options.distro ? `-d ${options.distro} ` : "";
-	return {
-		manifest: hostManifest(`${options.hostDirWindows}\\gentle-shell-host.bat`, options.extensionId),
-		// Full path: Chrome started from WSL may hand the host a PATH without System32.
-		bat: `@echo off\r\n%SystemRoot%\\System32\\wsl.exe ${distro}-e "${options.nodePath}" "${options.hostScript}" --config-dir "${options.configDir}"\r\n`,
-	};
+	// Full path: Chrome started from WSL may hand the host a PATH without System32.
+	const run = `%SystemRoot%\\System32\\wsl.exe ${distro}-e "${options.nodePath}" "${options.hostScript}" --config-dir "${options.configDir}"`;
+	const manifest = hostManifest(`${options.hostDirWindows}\\gentle-shell-host.bat`, options.extensionId);
+	if (!options.distro) return { manifest, bat: `@echo off\r\n${run}\r\n` };
+	// Chrome discovers every 30 seconds: wsl.exe -d would boot a stopped distribution each time
+	// (and WSL powers it off again), so a stopped one gets the wsl-stopped reply instead.
+	// --list only reads the state; WSL_UTF8 makes it print UTF-8 for findstr. A wsl.exe that
+	// ignores WSL_UTF8 prints UTF-16, so the full list does not match either: then the check
+	// cannot tell, and the helper runs as before rather than report a running WSL as stopped.
+	// The checks read nul: the native message on stdin belongs to the helper.
+	// The reply is a prebuilt file printed as it is (type keeps its bytes, NULs included). If the
+	// file is missing the launcher answers nothing rather than start WSL; reinstalling restores it.
+	const find = `%SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${options.distro}" >nul`;
+	const lines = [
+		"@echo off",
+		"setlocal",
+		"set WSL_UTF8=1",
+		`%SystemRoot%\\System32\\wsl.exe --list --quiet <nul | ${find} || goto run`,
+		`%SystemRoot%\\System32\\wsl.exe --list --running --quiet <nul | ${find} || goto stopped`,
+		":run",
+		run,
+		// Keep the helper's exit code, as the one-line launcher did.
+		"exit /b %ERRORLEVEL%",
+		":stopped",
+		`type "%~dp0${WSL_STOPPED_FILE}" 2>nul`,
+	];
+	return { manifest, bat: `${lines.join("\r\n")}\r\n`, stoppedReply: encodeMessage({ error: WSL_STOPPED }) };
 }
 
 /** For native Windows Chrome: the manifest and a .bat in `hostDir` that runs node.exe directly. */

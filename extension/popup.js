@@ -1,15 +1,9 @@
+import { pillLabel, pillState } from "./lib/pill.js";
 import { CATEGORY_LABELS } from "./lib/policy.js";
 
 const $ = (id) => document.getElementById(id);
 const NEVER_WARNING =
 	"Switch to Never ask?\n\nNothing will ask for your approval anymore: the agent does whatever it is told, payments and deletions included. Only the session's tab group and STOP limit it.";
-
-/** The overall pill: the helper first, then how many sessions are connected. */
-const HELPER_LABELS = {
-	unknown: "Looking for Gentle Shell…",
-	"helper-missing": "Helper not installed",
-	invalid: "Helper error",
-};
 
 /** A session's connection state, in words; untrusted and unauthorized stop retrying until the switch is turned Off and On. */
 const SESSION_LABELS = {
@@ -33,18 +27,9 @@ function showError(error) {
 	$("error").textContent = error ? String(error.message ?? error) : "";
 }
 
-/** Only picks the pill's color: connected, waiting, problem or off. */
-function pillState(state, connected) {
-	if (state.helper.state === "unknown") return "waiting";
-	if (state.helper.state !== "ok") return "problem";
-	if (!state.enabled) return "off";
-	if (connected > 0) return "connected";
-	return state.sessions.some((session) => session.state === "untrusted" || session.state === "unauthorized") ? "problem" : "waiting";
-}
-
 function render(state) {
 	const connected = state.sessions.filter((session) => session.state === "connected").length;
-	const pill = state.helper.state !== "ok" ? HELPER_LABELS[state.helper.state] ?? state.helper.state : !state.enabled ? "Off" : connected > 0 ? `Connected (${connected})` : "Waiting for Gentle Shell…";
+	const pill = pillLabel(state, connected);
 	$("status").textContent = pill;
 	$("status").dataset.state = pillState(state, connected);
 	$("helper").hidden = !state.helper.error;
