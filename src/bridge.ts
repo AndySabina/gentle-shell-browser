@@ -52,6 +52,8 @@ export interface Bridge {
 
 export const NOT_CONNECTED = "Chrome is not connected. Make sure Chrome is open and the Gentle Shell extension is On (click its icon).";
 const CLOSE_UNAUTHORIZED = 4401;
+/** The handshake did not finish in time (a slow or waking client): the extension retries it as a dropped connection. */
+const CLOSE_HANDSHAKE_TIMEOUT = 4408;
 const CLOSE_REPLACED = 4000;
 const CLOSE_TOO_BIG = 1009;
 const MAX_PAYLOAD_BYTES = 64 * 1024 * 1024;
@@ -109,7 +111,7 @@ export function startBridge(options: BridgeOptions): Promise<Bridge> {
 		let client: Client | undefined;
 		let hello: { clientNonce: string; serverNonce: string; info: ExtensionInfo } | undefined;
 		let received = 0;
-		const helloTimer = setTimeout(() => socket.close(CLOSE_UNAUTHORIZED, "authentication required"), helloTimeoutMs);
+		const helloTimer = setTimeout(() => socket.close(CLOSE_HANDSHAKE_TIMEOUT, "authentication timed out"), helloTimeoutMs);
 		const refuse = (code = CLOSE_UNAUTHORIZED, reason = "unauthorized") => {
 			clearTimeout(helloTimer);
 			socket.close(code, reason);

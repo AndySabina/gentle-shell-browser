@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { askApproval } from "./approval.ts";
 import { BrowserController } from "./controller.ts";
 import { configDir } from "./token.ts";
-import { registerBrowserTools, setBrowserToolsActive } from "./tools.ts";
+import { registerBrowserTools, registerStatusTool, setBrowserToolsActive } from "./tools.ts";
 import { HeldWakes, PendingWakes, refreshWatchStatus, watchCommand, watchHandlers } from "./watch.ts";
 
 function parsePort(value: string | undefined): number | undefined {
@@ -89,6 +89,8 @@ export async function rulesCommand(controller: CommandController, args: string[]
 }
 
 export default function gentleChrome(pi: ExtensionAPI) {
+	// A Gentle Shell subagent is not a browser session: it would take a port and a tab group of its own.
+	if (process.env.GENTLE_PI_AGENTS_CHILD === "1") return;
 	let ctx: ExtensionContext | undefined;
 	/** Open approval prompts; a cancelled step closes them, as Deny. */
 	const prompts = new Set<AbortController>();
@@ -137,6 +139,7 @@ export default function gentleChrome(pi: ExtensionAPI) {
 		await controller.stop();
 	});
 
+	registerStatusTool(pi, () => ({ lines: controller.status(), connected: controller.chromeConnected() }));
 	registerBrowserTools(
 		pi,
 		(method, params, options) => controller.call(method, params, options),

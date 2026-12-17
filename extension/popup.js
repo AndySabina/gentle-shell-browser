@@ -5,15 +5,15 @@ const $ = (id) => document.getElementById(id);
 const NEVER_WARNING =
 	"Switch to Never ask?\n\nNothing will ask for your approval anymore: the agent does whatever it is told, payments and deletions included. Only the session's tab group and STOP limit it.";
 
-/** A session's connection state, in words; untrusted and unauthorized stop retrying until the switch is turned Off and On. */
+/** A session's connection state, in words; untrusted and unauthorized retry only every few minutes, or at once when the switch is turned Off and On. */
 const SESSION_LABELS = {
 	connected: "connected",
 	connecting: "connecting…",
 	waiting: "retrying…",
 	off: "off",
 	replaced: "taken by another Chrome",
-	unauthorized: "refused: turn Off and On",
-	untrusted: "untrusted: turn Off and On",
+	unauthorized: "refused: retrying; Off and On to retry now",
+	untrusted: "untrusted: retrying; Off and On to retry now",
 };
 
 async function send(type, extra = {}) {

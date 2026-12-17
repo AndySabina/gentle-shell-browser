@@ -431,10 +431,11 @@ Run these in Gentle Shell.
 | `/browser watch allow <chat name>` | Adds a chat to the allow list, as WhatsApp shows its name (spaces included; case does not count). |
 | `/browser watch remove <chat name>` | Removes a chat from the allow list. |
 
-The agent itself gets four tools, only while Chrome is connected to its session:
+The agent itself always has `browser_status`, and gets four more tools only while Chrome is connected to its session. Gentle Shell subagents get none of them.
 
 | Tool | Does |
 |------|------|
+| `browser_status` | Always there. Tells the agent whether Chrome is connected and, if not, what to ask you (open Chrome, turn the extension On, Off and On if the session shows as refused or untrusted, or `/browser start`). |
 | `browser_tabs` | Lists the tabs in the session's group, incognito ones marked `(incognito)`. |
 | `browser_snapshot` | Reads a tab (see [How the agent reads a page](#how-the-agent-reads-a-page)). |
 | `browser_act` | Takes one step: click, type, press a key, scroll, load a page, go back or forward, reload, open a new tab in the group (or in its [incognito group](#incognito-tabs)), upload local files, or bring a group tab to the front of its window (`activate`, for screenshots). Each step follows your permission mode, except uploads (see [Uploading files](#uploading-files)) and `activate`, which never asks. |
@@ -452,7 +453,7 @@ The agent itself gets four tools, only while Chrome is connected to its session:
 | Gentle Shell or `/browser status` says the helper starts Node from a folder that no longer exists | A reinstall or Node upgrade removed the Node the helper was installed with, so Chrome cannot start it. Run `/browser update` (or the command that line prints), then open the popup. |
 | `scripts/install-extension.sh` says it could not tell which WSL distribution this is | Run it again with `WSL_DISTRO_NAME` set to this distribution's name, as `wsl.exe -l -q` lists it. |
 | `/browser status` keeps saying Chrome is not connected | Run `/browser start` in that session. Open the popup to make the extension look again, and check that its switch is on. |
-| A session never connects (**untrusted**) | Another program answered on that session's port and could not prove it knows the secret. Turn the popup switch Off and On; if it persists, restart that Gentle Shell session. |
+| A session stays **untrusted** or **refused** | Another program answered on that session's port and could not prove it knows the secret, or the session refused the extension. The extension tries again by itself after 1 minute, then up to every 5 minutes. Turn the popup switch Off and On to try now; if it persists, restart that Gentle Shell session. |
 | A session disconnects (**replaced**) | Another Chrome profile with the extension took that session. Turn the switch Off and On to take it back. |
 | "Tab N is not in the Gentle Shell group" | Drag the tab into this session's group, or ask the agent to open the page itself. |
 | The agent's screenshot fails after 5 seconds | Chrome does not paint background tabs. The agent can bring the tab to the front with `browser_act` `activate`, or read the page text instead. You can also switch to the tab yourself. |

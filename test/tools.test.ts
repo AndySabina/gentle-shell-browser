@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { Unanswered } from "../extension/lib/rpc.js";
-import { ACT_TIMEOUT_MS, BROWSER_TOOLS, registerBrowserTools, setBrowserToolsActive } from "../src/tools.ts";
+import { ACT_TIMEOUT_MS, BROWSER_TOOLS, registerBrowserTools, registerStatusTool, setBrowserToolsActive } from "../src/tools.ts";
 import { prepareUpload } from "../src/upload.ts";
 
 type Call = (method: string, params: unknown) => Promise<unknown>;
@@ -794,4 +794,41 @@ test("browser_act activate surfaces the extension's refusal of a tab outside the
 	});
 	await assert.rejects(run("browser_act", { action: "activate", tabId: 7 }), { message });
 	assert.deepEqual(calls, [{ method: "activate", params: { tabId: 7 } }]);
+});
+
+function statusTool(lines: string[], connected: boolean) {
+	const tools = new Map<string, any>();
+	registerStatusTool({ registerTool: (tool: any) => tools.set(tool.name, tool) } as any, () => ({ lines, connected }));
+	return tools.get("browser_status");
+}
+
+test("browser_status is active from the start, small, and never hidden with the browser tools", () => {
+	const tool = statusTool([], false);
+	assert.notEqual(tool.defaultActive, false);
+	assert.ok(!(BROWSER_TOOLS as readonly string[]).includes("browser_status"));
+	assert.deepEqual(tool.parameters.properties, {});
+	assert.ok(definitionsSize(new Map([["browser_status", tool]])) <= 350, `${definitionsSize(new Map([["browser_status", tool]]))} chars`);
+	let active = ["read", "browser_status", ...BROWSER_TOOLS];
+	setBrowserToolsActive({ getActiveTools: () => active, setActiveTools: (next: string[]) => (active = next) } as any, false);
+	assert.deepEqual(active, ["read", "browser_status"]);
+});
+
+test("browser_status, while Chrome is not connected, gives the status and what to ask the user", async () => {
+	const lines = ['Gentle Chrome: session "adweb" (abc) listening on 127.0.0.1:48733, Chrome not connected; the browser tools appear when it connects.', "Gentle Chrome: config folder /x; the Chrome helper in /y is installed for this folder."];
+	const result = await statusTool(lines, false).execute("call-1", {}, undefined, undefined, {});
+	assert.equal(
+		result.content[0].text,
+		[
+			...lines,
+			"The browser_* tools appear only while Chrome is connected to this session. Ask the user to open Chrome and turn the Gentle Shell extension On (click its icon). If its popup lists this session as refused or untrusted, ask them to turn the switch Off and On. If the bridge is not running, ask them to run /browser start in this session.",
+		].join("\n"),
+	);
+	assert.deepEqual(result.details, { connected: false });
+});
+
+test("browser_status, while Chrome is connected, gives the status and says the tools are there", async () => {
+	const lines = ['Gentle Chrome: session "chrome" (abc) listening on 127.0.0.1:48735, Chrome connected (extension 0.1.1).'];
+	const result = await statusTool(lines, true).execute("call-1", {}, undefined, undefined, {});
+	assert.equal(result.content[0].text, [...lines, "Chrome is connected: use browser_tabs, browser_snapshot, browser_act and browser_screenshot."].join("\n"));
+	assert.deepEqual(result.details, { connected: true });
 });

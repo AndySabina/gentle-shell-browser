@@ -150,13 +150,13 @@ test("the old hello with a token, or a hello without a valid nonce, gets no chal
 	}
 });
 
-test("a client that says hello but never answers the challenge is closed with 4401", async () => {
+test("a client that says hello but never answers the challenge is closed with 4408, a timeout, not 4401", async () => {
 	const server = await bridge();
 	try {
 		const socket = new WebSocket(`ws://127.0.0.1:${server.port}`, { origin: ORIGIN });
 		await once(socket, "open");
 		socket.send(JSON.stringify({ kind: "hello", version: "0.1.0", clientNonce: randomBytes(32).toString("base64url") }));
-		assert.equal(await closeCode(socket), 4401);
+		assert.equal(await closeCode(socket), 4408);
 	} finally {
 		await server.close();
 	}
@@ -175,11 +175,11 @@ test("more than 4 KiB before authentication closes the connection", async () => 
 	}
 });
 
-test("a client that never says hello is closed with 4401", async () => {
+test("a client that never says hello is closed with 4408, a timeout, not 4401", async () => {
 	const server = await bridge();
 	try {
 		const socket = new WebSocket(`ws://127.0.0.1:${server.port}`, { origin: ORIGIN });
-		assert.equal(await closeCode(socket), 4401);
+		assert.equal(await closeCode(socket), 4408);
 	} finally {
 		await server.close();
 	}

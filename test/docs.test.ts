@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { USAGE } from "../src/index.ts";
-import { BROWSER_TOOLS } from "../src/tools.ts";
+import { BROWSER_TOOLS, STATUS_TOOL } from "../src/tools.ts";
 
 const root = new URL("../", import.meta.url).pathname;
 const guidePath = join(root, "docs/GUIDE.md");
@@ -95,12 +95,13 @@ test("every /browser subcommand the guide names is in the command's usage", () =
 });
 
 test("the README and the guide name only the browser tools that exist, and list every one", () => {
-	const known = new Set<string>(BROWSER_TOOLS);
+	const all = [...BROWSER_TOOLS, STATUS_TOOL];
+	const known = new Set<string>(all);
 	for (const path of [readmePath, guidePath]) {
 		const named = [...read(path).matchAll(/\bbrowser_([a-z]+)\b/g)].map((match) => match[0]);
 		for (const name of named) assert.ok(known.has(name), `${relative(root, path)} names ${name}`);
 		const listed = [...read(path).matchAll(/^\| `(browser_[a-z]+)` \|/gm)].map((match) => match[1]);
-		assert.deepEqual(listed.sort(), [...BROWSER_TOOLS].sort(), `${relative(root, path)} tool table`);
+		assert.deepEqual(listed.sort(), all.sort(), `${relative(root, path)} tool table`);
 	}
 });
 
