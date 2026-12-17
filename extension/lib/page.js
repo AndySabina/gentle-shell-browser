@@ -235,6 +235,67 @@ function snapshotPage(options) {
 }
 
 /**
+ * Waits until the page is worth reading. Single-page apps often fire the load
+ * event while they still show a spinner, so a snapshot taken at once would
+ * read an empty page.
+ *
+ * Readable means the document has finished parsing and the body shows some
+ * text. Until then it waits, at most `maxMs`. Once readable, it waits for the
+ * DOM to stop changing (no node added, removed or its text edited) for
+ * `quietMs`, at most `readyMs` after the page became readable, so a page that
+ * never stops changing (a ticker) costs a bounded wait.
+ *
+ * A MutationObserver kept in `globalThis.__gentleChange` remembers, for as
+ * long as the document lives, the last change and how earlier calls ended:
+ * once a call saw the page readable, later calls on a readable page return at
+ * once, and once a call gave up on an empty page, later calls on a still
+ * empty page return at once too, so a page with no text (a canvas app) costs
+ * the wait only once.
+ * @param {{ quietMs: number, readyMs: number, maxMs: number }} options
+ * @returns {Promise<{ settled: boolean, waitedMs: number }>} `settled` is false when the page showed no text within `maxMs`.
+ */
+function settlePage(options) {
+	const { quietMs, readyMs, maxMs } = options;
+	const STEP_MS = Math.min(50, quietMs);
+	const g = /** @type {any} */ (globalThis);
+	const now = () => performance.now();
+	if (!g.__gentleChange) {
+		const created = { last: now(), ready: false, gaveUp: false };
+		new MutationObserver(() => {
+			created.last = now();
+		}).observe(document, { childList: true, subtree: true, characterData: true });
+		g.__gentleChange = created;
+	}
+	/** @type {{ last: number, ready: boolean, gaveUp: boolean }} */
+	const watch = g.__gentleChange;
+	const readable = () => document.readyState !== "loading" && /\S/.test(String(document.body?.innerText ?? ""));
+	const start = now();
+	/** @type {number | undefined} */
+	let readyAt;
+	return new Promise((resolve) => {
+		const check = () => {
+			const at = now();
+			const waitedMs = Math.round(at - start);
+			if (readyAt === undefined && readable()) {
+				if (watch.ready) return resolve({ settled: true, waitedMs });
+				readyAt = at;
+			}
+			if (readyAt !== undefined) {
+				if (at - watch.last >= quietMs || at - readyAt >= readyMs) {
+					watch.ready = true;
+					return resolve({ settled: true, waitedMs });
+				}
+			} else if (watch.gaveUp || at - start >= maxMs) {
+				watch.gaveUp = true;
+				return resolve({ settled: false, waitedMs });
+			}
+			setTimeout(check, STEP_MS);
+		};
+		check();
+	});
+}
+
+/**
  * Scrolls the element behind `ref` into view and returns its current center
  * and box in CSS pixels plus a short name for the cursor label. Returns null
  * when the ref is unknown or the element left the page.
@@ -316,6 +377,17 @@ function pageInfo() {
  */
 export function snapshotExpression(options = {}) {
 	return `(${snapshotPage.toString()})(${JSON.stringify({ full: options.full === true })})`;
+}
+
+/**
+ * Expression for Debugger.evaluate that waits until the page settles (see
+ * settlePage) and resolves to `{ settled, waitedMs }`. The defaults keep a
+ * snapshot of a loaded page cheap and of a slow one bounded.
+ * @param {{ quietMs?: number, readyMs?: number, maxMs?: number }} [options]
+ */
+export function settleExpression(options = {}) {
+	const { quietMs = 300, readyMs = 1500, maxMs = 5000 } = options;
+	return `(${settlePage.toString()})(${JSON.stringify({ quietMs, readyMs, maxMs })})`;
 }
 
 /**
