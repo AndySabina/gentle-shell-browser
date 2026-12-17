@@ -184,7 +184,7 @@ Until you do, the agent's incognito step fails before asking you anything, with:
 
 The agent works in background tabs. You keep browsing in your own tabs and windows. Switch to one of its tabs whenever you want to watch.
 
-One limit: Chrome does not paint background tabs, so the agent's **screenshot** of a background tab can fail after 5 seconds. Its page reading (snapshot) works anyway. Switch to the tab if you want screenshots to work.
+One limit: Chrome does not paint background tabs, so the agent's **screenshot** of a background tab fails after 5 seconds. Its page reading (snapshot) works anyway. When it needs a screenshot, the agent can bring one of its group tabs to the front of its window (`browser_act` with `activate`). That never asks, works only on the session's group tabs, and only switches the tab its window shows: it does not focus the window or bring Chrome in front of your other apps. If the group is in the window you are using, that window then shows the agent's tab. A screenshot never switches tabs by itself.
 
 ### How the agent reads a page
 
@@ -261,7 +261,7 @@ Pick the mode in the popup (it applies at once) or with `/browser level`. The de
 | **Remember my decisions** (`remember`) | The same steps, unless you saved a decision for that site and kind of step. Each prompt offers to save one. | Day-to-day use: allow the routine, keep asking for the rest. |
 | **Never ask** (`never`) | Nothing. The popup and `/browser level never` ask you to confirm before switching. | Trusted, unattended work. |
 
-Reading the group's tabs (listing them, page text, screenshots) never asks.
+Reading the group's tabs (listing them, page text, screenshots) never asks, and neither does bringing a group tab to the front of its window (`activate`): it changes which group tab shows, nothing on any page.
 
 ### Kinds of step
 
@@ -437,8 +437,8 @@ The agent itself gets four tools, only while Chrome is connected to its session:
 |------|------|
 | `browser_tabs` | Lists the tabs in the session's group, incognito ones marked `(incognito)`. |
 | `browser_snapshot` | Reads a tab (see [How the agent reads a page](#how-the-agent-reads-a-page)). |
-| `browser_act` | Takes one step: click, type, press a key, scroll, load a page, go back or forward, reload, open a new tab in the group (or in its [incognito group](#incognito-tabs)), or upload local files. Each step follows your permission mode, except uploads (see [Uploading files](#uploading-files)). |
-| `browser_screenshot` | Captures what a tab shows, at most 1024 pixels wide. |
+| `browser_act` | Takes one step: click, type, press a key, scroll, load a page, go back or forward, reload, open a new tab in the group (or in its [incognito group](#incognito-tabs)), upload local files, or bring a group tab to the front of its window (`activate`, for screenshots). Each step follows your permission mode, except uploads (see [Uploading files](#uploading-files)) and `activate`, which never asks. |
+| `browser_screenshot` | Captures what a tab shows, at most 1024 pixels wide. It never switches tabs itself. |
 
 ## 10. Troubleshooting
 
@@ -455,7 +455,7 @@ The agent itself gets four tools, only while Chrome is connected to its session:
 | A session never connects (**untrusted**) | Another program answered on that session's port and could not prove it knows the secret. Turn the popup switch Off and On; if it persists, restart that Gentle Shell session. |
 | A session disconnects (**replaced**) | Another Chrome profile with the extension took that session. Turn the switch Off and On to take it back. |
 | "Tab N is not in the Gentle Shell group" | Drag the tab into this session's group, or ask the agent to open the page itself. |
-| The agent's screenshot fails after 5 seconds | Chrome does not paint background tabs. Switch to the tab, or let the agent read the page text instead. |
+| The agent's screenshot fails after 5 seconds | Chrome does not paint background tabs. The agent can bring the tab to the front with `browser_act` `activate`, or read the page text instead. You can also switch to the tab yourself. |
 | Every step is denied | Look for the prompt in the terminal of the session that asked; it times out after 5 minutes. |
 | The agent says "Incognito is off for Gentle Shell Browser" | Turn on **Allow in Incognito** in `chrome://extensions` → Gentle Shell Browser → **Details** ([incognito tabs](#incognito-tabs)), then ask again. |
 | A step is denied without a prompt ("saved rule: deny …") | You saved Always deny for that site and kind. `/browser rules` lists it; `/browser rules clear <site>` or **Remove** in the popup forgets it. |

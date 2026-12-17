@@ -16,7 +16,7 @@ const outsideError = (tabId) => new Error(`Tab ${tabId} is not in the Gentle She
 /**
  * The subset of `chrome` this module uses, so tests can pass a fake.
  * @typedef {{
- *   tabs: Pick<typeof chrome.tabs, "create" | "get" | "query" | "group" | "ungroup" | "remove">,
+ *   tabs: Pick<typeof chrome.tabs, "create" | "get" | "query" | "group" | "ungroup" | "remove" | "update">,
  *   tabGroups: Pick<typeof chrome.tabGroups, "get" | "query" | "update">,
  *   windows: Pick<typeof chrome.windows, "getLastFocused" | "get" | "getAll" | "create">,
  *   storage: {local: Pick<chrome.storage.LocalStorageArea, "get" | "set">},
@@ -145,6 +145,16 @@ export class TabGroup {
 		}
 		if (tab.groupId !== groupId || this.held.has(tabId)) throw outside;
 		return tab;
+	}
+
+	/**
+	 * Makes a tab of the group the active tab of its window, so Chrome paints it.
+	 * Only that: the window is not focused, so Chrome stays where the user put it.
+	 * @param {unknown} tabId
+	 */
+	async activate(tabId) {
+		const tab = await this.requireTab(tabId);
+		await this.api.tabs.update(/** @type {number} */ (tab.id), { active: true });
 	}
 
 	/**
@@ -301,6 +311,15 @@ export class SessionGroups {
 	/** @param {unknown} tabId */
 	async contains(tabId) {
 		return (await this.normal.contains(tabId)) || (await this.incognito.contains(tabId));
+	}
+
+	/**
+	 * Makes a tab of either group the active tab of its window; any other tab is refused.
+	 * @param {unknown} tabId
+	 */
+	async activate(tabId) {
+		const tab = await this.requireTab(tabId);
+		await (tab.incognito ? this.incognito : this.normal).activate(tabId);
 	}
 
 	/** @param {number} tabId */

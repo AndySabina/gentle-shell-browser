@@ -27,6 +27,8 @@ function fakeChrome(initial: Record<string, unknown> = {}) {
 	/** Window 1 is the user's normal window; windows.create adds the others. */
 	const windows: { id: number; incognito: boolean; focused: boolean }[] = [{ id: 1, incognito: false, focused: true }];
 	const created: { url?: string; focused?: boolean; incognito?: boolean }[] = [];
+	/** Every tabs.update call, in order. */
+	const updated: [number, Record<string, unknown>][] = [];
 	let nextTab = 100;
 	let nextGroup = 10;
 	let nextWindow = 2;
@@ -74,6 +76,14 @@ function fakeChrome(initial: Record<string, unknown> = {}) {
 			async remove(id: number) {
 				tabs.splice(tabs.findIndex((t) => t.id === id), 1);
 			},
+			async update(id: number, props: { active?: boolean }) {
+				updated.push([id, { ...props }]);
+				const tab = tabs.find((t) => t.id === id);
+				if (!tab) throw new Error(`No tab with id: ${id}.`);
+				// One active tab per window, as in Chrome.
+				if (props.active) for (const other of tabs) if (other.windowId === tab.windowId) other.active = other === tab;
+				return { ...tab };
+			},
 		},
 		tabGroups: {
 			async get(id: number) {
@@ -114,7 +124,7 @@ function fakeChrome(initial: Record<string, unknown> = {}) {
 		},
 		storage: { local },
 	};
-	return { api, tabs, groups, storage, windows, created };
+	return { api, tabs, groups, storage, windows, created, updated };
 }
 
 /** A Connection stand-in that records what the manager and the handlers do with it. */
@@ -157,7 +167,13 @@ function fakeActions() {
 		calls.push({ method: "open", params: url, scope: { ...options, createTab } });
 		return {};
 	};
-	return { calls, click: record("click"), type: record("type"), key: record("key"), scroll: record("scroll"), navigate: record("navigate"), upload: record("upload"), open };
+	/** Runs the tab activation it is handed, as the real actions do once the tab's turn comes. */
+	const activate = async (tabId: number, activateTab: () => Promise<unknown>, scope: any) => {
+		calls.push({ method: "activate", params: { tabId }, scope });
+		await activateTab();
+		return { tabId, active: true };
+	};
+	return { calls, click: record("click"), type: record("type"), key: record("key"), scroll: record("scroll"), navigate: record("navigate"), upload: record("upload"), open, activate };
 }
 
 /** What the fake CDP answers to Page.getLayoutMetrics: a viewport `width` CSS px wide at `dpr` device pixels per CSS px. */
@@ -339,18 +355,19 @@ test("with the enabled flag off nothing connects; turning it on connects", async
 });
 
 test("session A acting on session B's tab gets the exact error and no input is dispatched", async () => {
-	const { actions, connections, manager, sent } = setup();
+	const { actions, chrome, connections, manager, sent } = setup();
 	await manager.sync({ token: TOKEN, sessions: [A, B] });
 	await manager.get(A.id)!.group.openTab("https://a.test/");
 	const { tabId } = await manager.get(B.id)!.group.openTab("https://b.test/");
 	const handlers = connections.get(A.id)!.handlers;
-	for (const method of ["click", "type", "key", "scroll", "navigate", "upload", "snapshot", "screenshot"]) {
+	for (const method of ["click", "type", "key", "scroll", "navigate", "upload", "snapshot", "screenshot", "activate"]) {
 		await assert.rejects(handlers[method]({ tabId, x: 1, y: 2, text: "x", key: "Enter", deltaY: 10, url: "https://x.test/", ref: "e1", files: ["W:\\a"], names: ["a"], paths: ["/a"] }), {
 			message: `Tab ${tabId} is not in the Gentle Shell group. Ask the user to drag it into the group.`,
 		}, method);
 	}
 	assert.deepEqual(actions.calls, []);
 	assert.deepEqual(sent, []);
+	assert.deepEqual(chrome.updated, []);
 	assert.deepEqual((await handlers.tabs({})).map((tab: { url: string }) => tab.url), ["https://a.test/"]);
 	assert.equal(await manager.contains(tabId), true);
 });
@@ -541,12 +558,13 @@ test("getLevel, getRules and clearRules answer the user's commands with the norm
 });
 
 test("never mode still confines each session to its own group, with the exact error", async () => {
-	const { actions, connections, manager, sent } = setup({}, { level: "never" });
+	const { actions, chrome, connections, manager, sent } = setup({}, { level: "never" });
 	await manager.sync({ token: TOKEN, sessions: [A, B] });
 	await manager.get(A.id)!.group.openTab("https://a.test/");
 	const { tabId } = await manager.get(B.id)!.group.openTab("https://b.test/");
 	const handlers = connections.get(A.id)!.handlers;
-	for (const method of ["click", "type", "key", "scroll", "navigate", "upload", "snapshot", "screenshot"]) {
+	assert.deepEqual(chrome.updated, []);
+	for (const method of ["click", "type", "key", "scroll", "navigate", "upload", "snapshot", "screenshot", "activate"]) {
 		await assert.rejects(handlers[method]({ tabId, x: 1, y: 2, text: "x", key: "Enter", deltaY: 10, url: "https://x.test/", ref: "e1", files: ["W:\\a"], names: ["a"], paths: ["/a"] }), {
 			message: `Tab ${tabId} is not in the Gentle Shell group. Ask the user to drag it into the group.`,
 		}, method);
@@ -667,8 +685,8 @@ test("screenshots are JPEG 60 of the visible viewport, at most 1024 px wide", as
 	}
 });
 
-test("a screenshot of a background tab still fails after the timeout with the exact message", async () => {
-	const { connections, manager } = setup();
+test("a screenshot of a background tab still fails after the timeout with the exact message, and does not activate it", async () => {
+	const { chrome, connections, manager } = setup();
 	await manager.sync({ token: TOKEN, sessions: [A] });
 	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
 	const handlers = sessionHandlers(manager, manager.get(A.id)!, {
@@ -684,8 +702,69 @@ test("a screenshot of a background tab still fails after the timeout with the ex
 	});
 	void connections;
 	await assert.rejects(handlers.screenshot({ tabId }), {
-		message: `Tab ${tabId} is in the background, where Chrome does not paint it, so no screenshot could be taken. Use browser_snapshot instead, or ask the user to switch to that tab.`,
+		message: `Tab ${tabId} is in the background, where Chrome does not paint it, so no screenshot could be taken. Call browser_act with action "activate" to bring it to the front, or use browser_snapshot instead.`,
 	});
+	assert.deepEqual(chrome.updated, []);
+});
+
+test("a screenshot never activates the tab", async () => {
+	const { chrome, connections, manager } = setup();
+	await manager.sync({ token: TOKEN, sessions: [A] });
+	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
+	await connections.get(A.id)!.handlers.screenshot({ tabId });
+	assert.deepEqual(chrome.updated, []);
+	assert.equal(chrome.tabs.find((t) => t.id === tabId)!.active, false);
+});
+
+// Issue #19: activate brings a group tab to the front of its window.
+
+test("activate makes the session's own tab the active tab of its window, through the actions, with the session's scope", async () => {
+	const { actions, chrome, connections, manager } = setup({}, { level: "always" });
+	await manager.sync({ token: TOKEN, sessions: [A, B] });
+	const first = await manager.get(A.id)!.group.openTab("https://a.test/");
+	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/two");
+	chrome.tabs.find((t) => t.id === first.tabId)!.active = true;
+	const other = await manager.get(B.id)!.group.openTab("https://b.test/");
+	assert.deepEqual(await connections.get(A.id)!.handlers.activate({ tabId }), { tabId, active: true });
+	assert.deepEqual(chrome.updated, [[tabId, { active: true }]]);
+	assert.deepEqual(chrome.tabs.filter((t) => t.active).map((t) => t.id), [tabId]);
+	assert.deepEqual(actions.calls.map((call) => [call.method, call.params, call.scope.owner]), [["activate", { tabId }, A.id]]);
+	assert.equal(await actions.calls[0].scope.inGroup(tabId), true);
+	assert.equal(await actions.calls[0].scope.inGroup(other.tabId), false);
+	assert.equal(manager.ownerOf(tabId)?.id, A.id);
+	// Nothing is asked: activating changes which group tab shows, nothing on any page.
+	assert.deepEqual(connections.get(A.id)!.calls, []);
+	assert.deepEqual(connections.get(B.id)!.calls, []);
+});
+
+test("activate counts as a running action while it runs, like every other action", async () => {
+	const { connections, manager } = setup();
+	await manager.sync({ token: TOKEN, sessions: [A] });
+	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
+	const session = manager.get(A.id)!;
+	const seen: number[] = [];
+	const handlers = sessionHandlers(manager, session, {
+		actions: { ...fakeActions(), activate: async () => (seen.push(session.running), { tabId, active: true }) } as any,
+		watch: {} as any,
+		cdp: { evaluate: async () => undefined, send: async () => undefined },
+		settings: async () => ({ level: "always", riskyDomains: [] }),
+		setLevel: async () => undefined,
+		clearRules: async () => undefined,
+		reload: async () => undefined,
+		version: "0.1.0",
+		tracked: (tracked, handler) => async (params) => {
+			tracked.running++;
+			try {
+				return await handler(params);
+			} finally {
+				tracked.running--;
+			}
+		},
+	});
+	void connections;
+	await handlers.activate({ tabId });
+	assert.deepEqual(seen, [1]);
+	assert.equal(session.running, 0);
 });
 
 // Incognito tabs (odd/tasks/incognito-tabs.md S1-S6).
@@ -793,7 +872,10 @@ test("every tool works on the session's own incognito tab", async () => {
 	await handlers.navigate({ tabId, url: "https://a.test/next" });
 	await handlers.snapshot({ tabId });
 	assert.deepEqual(await handlers.screenshot({ tabId }), { data: "AAAA", mimeType: "image/jpeg" });
-	assert.deepEqual(env.actions.calls.slice(1).map((c) => [c.method, c.params.tabId]), [["click", tabId], ["navigate", tabId]]);
+	env.chrome.tabs.find((t) => t.id === tabId)!.active = false;
+	assert.deepEqual(await handlers.activate({ tabId }), { tabId, active: true });
+	assert.equal(env.chrome.tabs.find((t) => t.id === tabId)!.active, true);
+	assert.deepEqual(env.actions.calls.slice(1).map((c) => [c.method, c.params.tabId]), [["click", tabId], ["navigate", tabId], ["activate", tabId]]);
 	assert.equal(await env.actions.calls[1].scope.inGroup(tabId), true);
 	assert.equal(await env.manager.contains(tabId), true);
 });
@@ -806,13 +888,14 @@ test("another session cannot use this session's incognito tab, with the exact ou
 	const tabId = opened.tabId;
 	const calls = env.actions.calls.length;
 	const handlers = env.connections.get(B.id)!.handlers;
-	for (const method of ["click", "type", "key", "scroll", "navigate", "upload", "snapshot", "screenshot"]) {
+	for (const method of ["click", "type", "key", "scroll", "navigate", "upload", "snapshot", "screenshot", "activate"]) {
 		await assert.rejects(handlers[method]({ tabId, x: 1, y: 2, text: "x", key: "Enter", deltaY: 10, url: "https://x.test/", ref: "e1", files: ["W:\\a"], names: ["a"], paths: ["/a"] }), {
 			message: `Tab ${tabId} is not in the Gentle Shell group. Ask the user to drag it into the group.`,
 		}, method);
 	}
 	assert.equal(env.actions.calls.length, calls);
 	assert.deepEqual(env.sent, []);
+	assert.deepEqual(env.chrome.updated, []);
 	assert.deepEqual((await handlers.tabs({})).map((tab: { url: string }) => tab.url), ["https://b.test/"]);
 	assert.equal(env.manager.ownerOf(tabId)?.id, A.id);
 });

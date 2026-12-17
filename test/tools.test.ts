@@ -66,8 +66,8 @@ function definitionsSize(tools: Map<string, any>): number {
 
 test("the browser tool definitions stay small", () => {
 	const { tools } = setup(async () => undefined);
-	// 2200 before incognito; its parameter and its few words in browser_act cost 60, and browser_snapshot's ref 50.
-	assert.ok(definitionsSize(tools) <= 2310, `${definitionsSize(tools)} chars`);
+	// 2200 before incognito; its parameter and its few words in browser_act cost 60, browser_snapshot's ref 50, and activate 90.
+	assert.ok(definitionsSize(tools) <= 2400, `${definitionsSize(tools)} chars`);
 });
 
 test("the short descriptions keep the facts the model needs", () => {
@@ -325,6 +325,9 @@ test("browser_act maps every action to the extension method with exactly its par
 		[{ action: "open", tabId: 5, url: "https://example.com/", ref: "e1" }, "open", { url: "https://example.com/" }],
 		[{ action: "back", tabId: 5, url: "https://x.test/" }, "navigate", { tabId: 5, action: "back" }],
 		[{ action: "click", tabId: 5, ref: "e1", files: ["/tmp/a.txt"] }, "click", { tabId: 5, ref: "e1" }],
+		// activate takes only tabId: risky, url, ref and the rest are not sent.
+		[{ action: "activate", tabId: 5 }, "activate", { tabId: 5 }],
+		[{ action: "activate", tabId: 5, risky: true, url: "https://x.test/", ref: "e1", x: 1, y: 2 }, "activate", { tabId: 5 }],
 	];
 	for (const [params, method, sent] of cases) {
 		const { calls, run } = setup(answer());
@@ -353,8 +356,11 @@ test("browser_act refuses a step that misses what its action needs, without call
 		[{ action: "upload", tabId: 5, ref: "e1", files: Array(11).fill("/tmp/a.txt") }, 'browser_act "upload" needs files (1 to 10 local paths).'],
 		[{ action: "upload", tabId: 5, ref: "e1", files: ["/tmp/a.txt", 7] }, 'browser_act "upload" needs files (1 to 10 local paths).'],
 		[{ action: "upload", tabId: 5, ref: "e1", files: "/tmp/a.txt" }, 'browser_act "upload" needs files (1 to 10 local paths).'],
-		[{ action: "submit", tabId: 5 }, "browser_act action must be one of: click, type, key, scroll, navigate, open, back, forward, reload, upload."],
-		[{ tabId: 5 }, "browser_act action must be one of: click, type, key, scroll, navigate, open, back, forward, reload, upload."],
+		[{ action: "activate" }, 'browser_act "activate" needs tabId.'],
+		[{ action: "activate", tabId: "5" }, 'browser_act "activate" needs tabId.'],
+		[{ action: "activate", tabId: 1.5 }, 'browser_act "activate" needs tabId.'],
+		[{ action: "submit", tabId: 5 }, "browser_act action must be one of: click, type, key, scroll, navigate, open, back, forward, reload, upload, activate."],
+		[{ tabId: 5 }, "browser_act action must be one of: click, type, key, scroll, navigate, open, back, forward, reload, upload, activate."],
 	];
 	for (const [params, message] of cases) {
 		const { calls, run } = setup(answer());
@@ -438,6 +444,7 @@ test("errors from the extension surface as thrown errors", async () => {
 		["browser_act", { action: "scroll", tabId: 7, deltaY: 100 }],
 		["browser_act", { action: "navigate", tabId: 7, url: "https://x.test/" }],
 		["browser_act", { action: "back", tabId: 7 }],
+		["browser_act", { action: "activate", tabId: 7 }],
 	] as const) {
 		await assert.rejects(run(name, params), { message }, `${name} ${JSON.stringify(params)}`);
 	}
@@ -455,7 +462,7 @@ test("browser_act states the shared rules once: refs, approvals, denials, STOP a
 	assert.match(act.description, /STOP ends the run: do not retry/);
 	assert.match(act.description, /only adds an approval/);
 	assert.equal(/risky steps|Navigation and risky/.test(act.description), false);
-	assert.deepEqual(act.parameters.properties.action.enum, ["click", "type", "key", "scroll", "navigate", "open", "back", "forward", "reload", "upload"]);
+	assert.deepEqual(act.parameters.properties.action.enum, ["click", "type", "key", "scroll", "navigate", "open", "back", "forward", "reload", "upload", "activate"]);
 	assert.deepEqual(act.parameters.required, ["action"]);
 	for (const name of ["browser_tabs", "browser_snapshot", "browser_screenshot"]) {
 		assert.equal(/STOP|did not approve/.test(tools.get(name).description), false, name);
@@ -533,12 +540,13 @@ test("no tool can answer approvals, read or change the permission mode, saved de
 		["browser_act", { action: "back", tabId: 5 }],
 		["browser_act", { action: "forward", tabId: 5 }],
 		["browser_act", { action: "reload", tabId: 5 }],
+		["browser_act", { action: "activate", tabId: 5 }],
 	];
 	assert.deepEqual([...new Set(samples.map(([name]) => name))].sort(), [...tools.keys()].sort());
 	for (const [name, params] of samples) await run(name, params);
 	const methods = new Set(calls.map((entry) => entry.method));
 	for (const forbidden of ["approve", "setLevel", "getLevel", "setRiskyDomains", "setRules", "getRules", "clearRules"]) assert.equal(methods.has(forbidden), false, forbidden);
-	assert.deepEqual([...methods].sort(), ["click", "key", "navigate", "open", "screenshot", "scroll", "snapshot", "tabs", "type"]);
+	assert.deepEqual([...methods].sort(), ["activate", "click", "key", "navigate", "open", "screenshot", "scroll", "snapshot", "tabs", "type"]);
 });
 
 test("every browser tool runs sequentially, so actions never interleave", () => {
@@ -744,6 +752,7 @@ test("incognito: true on any action but open is refused before anything reaches 
 		{ action: "navigate", tabId: 5, url: "https://example.org/", incognito: true },
 		{ action: "click", tabId: 5, ref: "e1", incognito: true },
 		{ action: "reload", tabId: 5, incognito: true },
+		{ action: "activate", tabId: 5, incognito: true },
 	]) {
 		const { calls, run } = setup(answer());
 		await assert.rejects(run("browser_act", params), { message: `browser_act "${params.action}" does not take incognito; use "open" with incognito: true.` }, params.action);
@@ -758,4 +767,31 @@ test("an incognito open that Chrome answers as a normal tab fails, so the agent 
 		message: "Chrome opened https://example.com/ in tab 9 as a normal tab, not incognito: the Gentle Shell Browser extension is out of date. Do not use tab 9 for private browsing; ask the user to run /browser update.",
 	});
 	assert.deepEqual(old.calls, [{ method: "open", params: { url: "https://example.com/", incognito: true } }]);
+});
+
+// Issue #19: activate brings a group tab to the front, so browser_screenshot can capture it.
+
+test("browser_act describes activate in a few words, pointing at browser_screenshot", () => {
+	const { tools } = setup(async () => undefined);
+	const act = tools.get("browser_act");
+	assert.match(act.description, /activate: bring the tab to the front of its window, for browser_screenshot\./);
+	assert.equal(/activate/.test(tools.get("browser_screenshot").description), false);
+});
+
+test("browser_act activate says the tab is now the active tab of its window, and only that", async () => {
+	const { calls, run, options } = setup(async () => ({ tabId: 5, active: true }));
+	const result = await run("browser_act", { action: "activate", tabId: 5 });
+	assert.deepEqual(calls, [{ method: "activate", params: { tabId: 5 } }]);
+	assert.deepEqual(options, [{ timeoutMs: ACT_TIMEOUT_MS, signal: undefined }]);
+	assert.deepEqual(result.content, [{ type: "text", text: "Tab 5 is now the active tab of its window." }]);
+	assert.deepEqual(result.details, { tabId: 5, active: true });
+});
+
+test("browser_act activate surfaces the extension's refusal of a tab outside the group, with the exact message", async () => {
+	const message = "Tab 7 is not in the Gentle Shell group. Ask the user to drag it into the group.";
+	const { calls, run } = setup(async () => {
+		throw new Error(message);
+	});
+	await assert.rejects(run("browser_act", { action: "activate", tabId: 7 }), { message });
+	assert.deepEqual(calls, [{ method: "activate", params: { tabId: 7 } }]);
 });

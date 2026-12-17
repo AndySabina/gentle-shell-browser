@@ -27,6 +27,8 @@ function fakeChrome() {
 	/** Window 1 is the user's normal window; `lastFocused` is what getLastFocused answers. */
 	const windows: { id: number; incognito: boolean; focused: boolean }[] = [{ id: 1, incognito: false, focused: true }];
 	const created: { url?: string; focused?: boolean; incognito?: boolean }[] = [];
+	/** Every tabs.update call, in order. */
+	const updated: [number, Record<string, unknown>][] = [];
 	let lastFocused = 1;
 	let nextTab = 100;
 	let nextGroup = 10;
@@ -70,6 +72,14 @@ function fakeChrome() {
 				const index = tabs.findIndex((t) => t.id === id);
 				if (index < 0) throw new Error(`No tab with id: ${id}.`);
 				tabs.splice(index, 1);
+			},
+			async update(id: number, props: { active?: boolean }) {
+				updated.push([id, { ...props }]);
+				const tab = tabs.find((t) => t.id === id);
+				if (!tab) throw new Error(`No tab with id: ${id}.`);
+				// One active tab per window, as in Chrome.
+				if (props.active) for (const other of tabs) if (other.windowId === tab.windowId) other.active = other === tab;
+				return { ...tab };
 			},
 		},
 		tabGroups: {
@@ -129,6 +139,7 @@ function fakeChrome() {
 		storage,
 		windows,
 		created,
+		updated,
 		focus: (id: number) => (lastFocused = id),
 		addWindow: (incognito: boolean) => {
 			const window = { id: nextWindow++, incognito, focused: false };
@@ -215,6 +226,29 @@ test("requireTab refuses a tab the user dragged out of the group", async () => {
 	const { tabId } = await group.openTab("https://inside.test/");
 	chrome.tabs.find((t) => t.id === tabId)!.groupId = -1;
 	await assert.rejects(group.requireTab(tabId), { message: `Tab ${tabId} is not in the Gentle Shell group. Ask the user to drag it into the group.` });
+});
+
+test("activate makes a group tab the active tab of its window, and only that: no window is focused", async () => {
+	const chrome = fakeChrome();
+	chrome.addTab({ url: "https://mine.test/", active: true });
+	const mine = chrome.tabs.at(-1)!;
+	const group = new TabGroup(chrome.api);
+	const { tabId } = await group.openTab("https://inside.test/");
+	await group.activate(tabId);
+	assert.deepEqual(chrome.updated, [[tabId, { active: true }]]);
+	assert.equal(chrome.tabs.find((t) => t.id === tabId)!.active, true);
+	assert.equal(mine.active, false);
+	assert.equal(chrome.windows[0].focused, true);
+});
+
+test("activate refuses a tab outside the group with the exact message and activates nothing", async () => {
+	const chrome = fakeChrome();
+	const group = new TabGroup(chrome.api);
+	await group.openTab("https://inside.test/");
+	chrome.addTab({ url: "https://outside.test/" });
+	const outside = chrome.tabs.at(-1)!.id;
+	await assert.rejects(group.activate(outside), { message: `Tab ${outside} is not in the Gentle Shell group. Ask the user to drag it into the group.` });
+	assert.deepEqual(chrome.updated, []);
 });
 
 test("requireTab explains when no group exists yet", async () => {
@@ -445,6 +479,22 @@ test("a session's groups list both kinds, marking the incognito tabs, and confin
 	await assert.rejects(groups.requireTab(outside), { message: `Tab ${outside} is not in the Gentle Shell group. Ask the user to drag it into the group.` });
 	assert.equal(await groups.contains(outside), false);
 	assert.deepEqual(chrome.storage, { groups: { a: normal.groupId }, incognitoGroups: { a: hidden.groupId } });
+});
+
+test("a session's groups activate a tab of either kind and refuse one outside both with the exact message", async () => {
+	const chrome = fakeChrome();
+	const groups = sessionGroups(chrome);
+	const normal = await groups.openTab("https://n.test/");
+	const hidden = await groups.openTab("about:blank", { incognito: true });
+	chrome.tabs.find((t) => t.id === hidden.tabId)!.active = false;
+	await groups.activate(normal.tabId);
+	await groups.activate(hidden.tabId);
+	assert.deepEqual(chrome.updated, [[normal.tabId, { active: true }], [hidden.tabId, { active: true }]]);
+	assert.equal(chrome.tabs.find((t) => t.id === hidden.tabId)!.active, true);
+	chrome.addTab({ url: "https://other.test/" });
+	const outside = chrome.tabs.at(-1)!.id;
+	await assert.rejects(groups.activate(outside), { message: `Tab ${outside} is not in the Gentle Shell group. Ask the user to drag it into the group.` });
+	assert.equal(chrome.updated.length, 2);
 });
 
 test("with only an incognito group, a tab outside it gets the outside error, not the no-group one", async () => {
