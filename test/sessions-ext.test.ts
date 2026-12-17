@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TabGroup } from "../extension/lib/group.js";
 import { snapshotExpression } from "../extension/lib/page.js";
-import { INVALID_REPLY, isWslStopped, parseDiscovery, SessionManager, sessionHandlers } from "../extension/lib/sessions.js";
+import { HELPER_MISSING, helperFromReply, INVALID_REPLY, isWslStopped, parseDiscovery, SessionManager, sessionHandlers } from "../extension/lib/sessions.js";
 
 const TOKEN = "T".repeat(43);
 const A = { id: "session-aaaaaaaaaa", name: "alpha", port: 48733 };
@@ -797,4 +797,16 @@ test("isWslStopped recognizes only the WSL launcher's wsl-stopped reply", () => 
 	assert.equal(isWslStopped("wsl-stopped"), false);
 	assert.equal(isWslStopped(null), false);
 	assert.equal(isWslStopped(undefined), false);
+});
+
+test("helperFromReply maps a wsl-stopped reply to the wsl-stopped state and any other failure to helper-missing", () => {
+	assert.deepEqual(helperFromReply({ error: "wsl-stopped" }), {
+		state: "wsl-stopped",
+		error: "WSL is not running, and Chrome no longer starts it. Gentle Shell sessions connect within 30 seconds once WSL runs.",
+	});
+	for (const reply of [undefined, null, "text", 42, { error: "unknown request" }])
+		assert.deepEqual(helperFromReply(reply), { state: "helper-missing", error: HELPER_MISSING }, String(reply));
+	assert.equal(HELPER_MISSING, "Gentle Shell helper not installed — run scripts/install-extension.sh once");
+	// A discovery reply goes on to parseDiscovery.
+	assert.equal(helperFromReply({ token: TOKEN, sessions: [] }), undefined);
 });

@@ -93,7 +93,7 @@ function assertBat(target: string, distro: string | undefined, config: string): 
 	assert.ok(run?.startsWith(`%SystemRoot%\\System32\\wsl.exe ${distro ? `-d ${distro} ` : ""}-e "`), text);
 	assert.ok(run?.endsWith(`" "${root}/src/host.ts" --config-dir "${config}"`), text);
 	// With a named distribution, a stopped one is never started: the launcher checks first.
-	if (distro) assert.ok(text.includes(`wsl.exe --list --running --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${distro}" >nul || goto stopped\r\n`), text);
+	if (distro) assert.ok(text.includes(`wsl.exe --list --running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${distro}" >nul || goto stopped\r\n`), text);
 	else assert.ok(text.startsWith(`@echo off\r\n${run}`), text);
 }
 

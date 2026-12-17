@@ -10,7 +10,7 @@ import { TabGroup } from "./lib/group.js";
 import { NavGuard } from "./lib/navguard.js";
 import { Overlay, STOP_BINDING } from "./lib/overlay.js";
 import { MODES, normalizeSettings, WAITING_LABEL, withoutRule, withoutSite, withRule } from "./lib/policy.js";
-import { HELPER, HELPER_MISSING, isWslStopped, parseDiscovery, SessionManager, sessionHandlers, WSL_STOPPED, WSL_STOPPED_NOTE } from "./lib/sessions.js";
+import { HELPER, helperFromReply, parseDiscovery, SessionManager, sessionHandlers } from "./lib/sessions.js";
 import { isWhatsAppUrl, WhatsAppWatch, watchPopup } from "./lib/whatsapp.js";
 
 const VERSION = chrome.runtime.getManifest().version;
@@ -241,14 +241,9 @@ async function discover() {
 	} catch {
 		reply = undefined;
 	}
-	// The WSL helper did not start a stopped distribution; its sessions come back once WSL runs.
-	if (isWslStopped(reply)) {
-		helper = { state: WSL_STOPPED, error: WSL_STOPPED_NOTE };
-		showState();
-		return;
-	}
-	if (!reply || typeof reply !== "object" || "error" in reply) {
-		helper = { state: "helper-missing", error: HELPER_MISSING };
+	const problem = helperFromReply(reply);
+	if (problem) {
+		helper = problem;
 		showState();
 		return;
 	}

@@ -136,19 +136,21 @@ export function nativeHostFiles(options: { nodePath: string; hostScript: string;
 	// --list only reads the state; WSL_UTF8 makes it print UTF-8 for findstr. A wsl.exe that
 	// ignores WSL_UTF8 prints UTF-16, so the full list does not match either: then the check
 	// cannot tell, and the helper runs as before rather than report a running WSL as stopped.
+	// The checks and PowerShell read nul: the native message on stdin belongs to the helper.
+	// When PowerShell cannot run (blocked by policy or missing), the helper runs as before.
 	const find = `%SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${options.distro}" >nul`;
 	const lines = [
 		"@echo off",
 		"setlocal",
 		"set WSL_UTF8=1",
-		`%SystemRoot%\\System32\\wsl.exe --list --quiet | ${find} || goto run`,
-		`%SystemRoot%\\System32\\wsl.exe --list --running --quiet | ${find} || goto stopped`,
+		`%SystemRoot%\\System32\\wsl.exe --list --quiet <nul | ${find} || goto run`,
+		`%SystemRoot%\\System32\\wsl.exe --list --running --quiet <nul | ${find} || goto stopped`,
 		":run",
 		run,
 		// Keep the helper's exit code, as the one-line launcher did.
 		"exit /b %ERRORLEVEL%",
 		":stopped",
-		`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -EncodedCommand ${wslStoppedCommand()} 2>nul`,
+		`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${wslStoppedCommand()} <nul 2>nul || goto run`,
 	];
 	return { manifest, bat: `${lines.join("\r\n")}\r\n` };
 }

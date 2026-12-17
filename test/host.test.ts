@@ -90,7 +90,7 @@ test("any other request is unknown", () => {
 
 /** The base64 PowerShell command the WSL launcher runs when its distribution is not running. */
 function encodedCommand(bat: string): string {
-	const match = / -EncodedCommand ([A-Za-z0-9+/=]+) 2>nul\r\n$/.exec(bat);
+	const match = / -EncodedCommand ([A-Za-z0-9+/=]+) <nul 2>nul \|\| goto run\r\n$/.exec(bat);
 	assert.ok(match, "the launcher ends with the encoded reply command");
 	return match[1];
 }
@@ -107,10 +107,20 @@ test("the WSL launcher answers wsl-stopped instead of starting a stopped distrib
 	// wsl.exe --list --running only reads the state; the distribution starts only on the running branch.
 	const lines = bat.split("\r\n");
 	assert.equal(lines.filter((line) => line.includes("wsl.exe -d ")).length, 1);
+	const at = (line: string) => {
+		const index = lines.indexOf(line);
+		assert.notEqual(index, -1, `missing line: ${line}\n${bat}`);
+		return index;
+	};
+	const runLine = lines.findIndex((line) => line.includes("wsl.exe -d Ubuntu-24.04 "));
+	// The checks read nul, never the native message on stdin that the helper still has to read.
 	// A wsl.exe that ignores WSL_UTF8 (UTF-16 output) matches no distribution at all: the helper runs as before.
-	assert.ok(lines.indexOf('%SystemRoot%\\System32\\wsl.exe --list --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto run') < lines.indexOf(":run"));
-	assert.ok(lines.indexOf(":run") === lines.findIndex((line) => line.includes("wsl.exe -d Ubuntu-24.04 ")) - 1);
-	assert.ok(lines.indexOf('%SystemRoot%\\System32\\wsl.exe --list --running --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto stopped') < lines.findIndex((line) => line.includes("wsl.exe -d Ubuntu-24.04 ")));
+	assert.ok(at('%SystemRoot%\\System32\\wsl.exe --list --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto run') < at(":run"));
+	assert.equal(at(":run"), runLine - 1);
+	assert.ok(at('%SystemRoot%\\System32\\wsl.exe --list --running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto stopped') < runLine);
+	// When PowerShell cannot run (blocked by policy or missing), the helper runs as before rather than report nothing.
+	const stopped = lines[at(":stopped") + 1];
+	assert.match(stopped, /^%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe -NoProfile -NonInteractive -InputFormat None -EncodedCommand [A-Za-z0-9+/=]+ <nul 2>nul \|\| goto run$/);
 	// PowerShell -EncodedCommand is base64 of UTF-16LE; the script writes one native message to stdout.
 	const script = Buffer.from(encodedCommand(bat), "base64").toString("utf16le");
 	const bytes = /\[byte\[\]\]\(([\d,]+)\)/.exec(script);
@@ -126,7 +136,7 @@ test("the WSL launcher matches the distribution literally and as a whole line", 
 	const base = { nodePath: "/n", hostScript: "/h.ts", extensionId: "abcdefghijklmnopabcdefghijklmnop", hostDirWindows: "C:\\x", configDir: "/c" };
 	for (const distro of ["Debian.12", "Ubuntu-24.04", "Ubuntu_x"]) {
 		const bat = nativeHostFiles({ ...base, distro }).bat;
-		assert.ok(bat.includes(`findstr.exe /i /l /x /c:"${distro}" >nul || goto stopped\r\n`), bat);
+		assert.ok(bat.includes(`--running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${distro}" >nul || goto stopped\r\n`), bat);
 		assert.equal(bat.split("\r\n").filter((line) => line.includes(`wsl.exe -d ${distro} -e "/n"`)).length, 1);
 	}
 });
@@ -157,13 +167,13 @@ test("nativeHostFiles builds the Chrome host manifest and a CRLF batch file with
 			"@echo off",
 			"setlocal",
 			"set WSL_UTF8=1",
-			'%SystemRoot%\\System32\\wsl.exe --list --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto run',
-			'%SystemRoot%\\System32\\wsl.exe --list --running --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto stopped',
+			'%SystemRoot%\\System32\\wsl.exe --list --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto run',
+			'%SystemRoot%\\System32\\wsl.exe --list --running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto stopped',
 			":run",
 			'%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"',
 			"exit /b %ERRORLEVEL%",
 			":stopped",
-			`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodedCommand(nativeHostFiles({ ...options, distro: "Ubuntu" }).bat)} 2>nul`,
+			`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodedCommand(nativeHostFiles({ ...options, distro: "Ubuntu" }).bat)} <nul 2>nul || goto run`,
 			"",
 		].join("\r\n"),
 	});

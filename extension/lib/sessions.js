@@ -21,6 +21,19 @@ export const WSL_STOPPED_NOTE = "WSL is not running, and Chrome no longer starts
 
 /** @param {unknown} reply */
 export const isWslStopped = (reply) => !!reply && typeof reply === "object" && /** @type {{error?: unknown}} */ (reply).error === WSL_STOPPED;
+
+/**
+ * The helper state for a discovery reply that carries no sessions: wsl-stopped for the WSL
+ * launcher's reply, helper-missing for anything else that failed. A discovery reply gives undefined.
+ * @param {unknown} reply
+ * @returns {{state: "wsl-stopped" | "helper-missing", error: string} | undefined}
+ */
+export function helperFromReply(reply) {
+	// The WSL helper did not start a stopped distribution; its sessions come back once WSL runs.
+	if (isWslStopped(reply)) return { state: WSL_STOPPED, error: WSL_STOPPED_NOTE };
+	if (!reply || typeof reply !== "object" || "error" in reply) return { state: "helper-missing", error: HELPER_MISSING };
+	return undefined;
+}
 const FIRST_PORT = 48733;
 const LAST_PORT = 48832;
 const MAX_SESSIONS = 100;
