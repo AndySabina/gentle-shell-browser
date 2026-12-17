@@ -431,10 +431,11 @@ Run these in Gentle Shell.
 | `/browser watch allow <chat name>` | Adds a chat to the allow list, as WhatsApp shows its name (spaces included; case does not count). |
 | `/browser watch remove <chat name>` | Removes a chat from the allow list. |
 
-The agent itself gets four tools, only while Chrome is connected to its session:
+The agent itself always has `browser_status`, and gets four more tools only while Chrome is connected to its session. Gentle Shell subagents get none of them.
 
 | Tool | Does |
 |------|------|
+| `browser_status` | Always there. Tells the agent whether Chrome is connected and, if not, what to ask you (open Chrome, turn the extension On, Off and On if the session shows as refused or untrusted, or `/browser start`). |
 | `browser_tabs` | Lists the tabs in the session's group, incognito ones marked `(incognito)`. |
 | `browser_snapshot` | Reads a tab (see [How the agent reads a page](#how-the-agent-reads-a-page)). |
 | `browser_act` | Takes one step: click, type, press a key, scroll, load a page, go back or forward, reload, open a new tab in the group (or in its [incognito group](#incognito-tabs)), upload local files, or bring a group tab to the front of its window (`activate`, for screenshots). Each step follows your permission mode, except uploads (see [Uploading files](#uploading-files)) and `activate`, which never asks. |
