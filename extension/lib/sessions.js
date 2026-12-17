@@ -9,7 +9,7 @@
 
 import { httpUrl } from "./actions.js";
 import { SessionGroups } from "./group.js";
-import { pageRiskExpression, snapshotExpression } from "./page.js";
+import { elementTextExpression, pageRiskExpression, snapshotExpression } from "./page.js";
 import { isRiskyPage, readAnswer } from "./policy.js";
 
 export const HELPER = "dev.gentle.shell";
@@ -480,7 +480,12 @@ export function sessionHandlers(manager, session, deps) {
 		/** @param {any} params */
 		snapshot: async (params) => {
 			const tabId = await groupTab(params);
-			const snapshot = await cdp.evaluate(tabId, snapshotExpression({ full: params?.full === true }));
+			const ref = params?.ref;
+			// Silently dropped, the caller would think it read the page.
+			if (ref !== undefined && (typeof ref !== "string" || !ref)) throw new Error("snapshot ref must be an element reference like e12.");
+			if (ref !== undefined && params?.full !== undefined) throw new Error("snapshot with ref reads one element; it does not take full.");
+			const snapshot = await cdp.evaluate(tabId, ref !== undefined ? elementTextExpression(ref) : snapshotExpression({ full: params?.full === true }));
+			if (ref !== undefined && !snapshot) throw new Error(`Element reference ${ref} is stale or unknown. Take a new browser_snapshot.`);
 			// Content that cannot be read counts as risky.
 			const signals = await cdp.evaluate(tabId, pageRiskExpression()).catch(() => null);
 			const { riskyDomains } = await deps.settings();

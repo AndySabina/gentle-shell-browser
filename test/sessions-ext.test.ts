@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TabGroup } from "../extension/lib/group.js";
-import { snapshotExpression } from "../extension/lib/page.js";
+import { elementTextExpression, pageRiskExpression, snapshotExpression } from "../extension/lib/page.js";
+import { isRiskyPage } from "../extension/lib/policy.js";
 import { HELPER_MISSING, helperFromReply, INVALID_REPLY, isWslStopped, parseDiscovery, SessionManager, sessionHandlers } from "../extension/lib/sessions.js";
 
 const TOKEN = "T".repeat(43);
@@ -174,7 +175,7 @@ function setup(
 	initial: Record<string, unknown> = {},
 	policy: { level?: string; rules?: Record<string, Record<string, string>> } = {},
 	metrics = layoutMetrics(1280, 720, 1),
-	extra: { incognitoAllowed?: () => Promise<boolean> } = {},
+	{ evaluate, ...extra }: { incognitoAllowed?: () => Promise<boolean>; evaluate?: (expression: string) => unknown } = {},
 ) {
 	const groupOptions: { title: string; incognito?: boolean }[] = [];
 	const chrome = fakeChrome(initial);
@@ -200,6 +201,7 @@ function setup(
 						async evaluate(_tabId: number, expression: string) {
 							sent.push("evaluate");
 							expressions.push(expression);
+							return evaluate?.(expression);
 						},
 						async send(_tabId: number, method: string, params?: object) {
 							sent.push(method);
@@ -567,6 +569,43 @@ test("snapshot reads the viewport by default and the whole page only with full: 
 		snapshotExpression({ full: true }),
 	]);
 	assert.notEqual(snapshotExpression({ full: true }), snapshotExpression({ full: false }));
+});
+
+test("snapshot with ref reads that element's text, and a stale ref fails with the exact error", async () => {
+	const { connections, manager, expressions } = setup();
+	await manager.sync({ token: TOKEN, sessions: [A] });
+	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
+	const handlers = connections.get(A.id)!.handlers;
+	await assert.rejects(handlers.snapshot({ tabId, ref: "e20" }), { message: "Element reference e20 is stale or unknown. Take a new browser_snapshot." });
+	assert.deepEqual(expressions, [elementTextExpression("e20")]);
+	for (const full of [true, false]) {
+		await assert.rejects(handlers.snapshot({ tabId, ref: "e20", full }), { message: "snapshot with ref reads one element; it does not take full." }, String(full));
+	}
+	assert.deepEqual(expressions, [elementTextExpression("e20")]);
+});
+
+test("snapshot with a ref that is not an element reference fails without evaluating anything", async () => {
+	const { connections, manager, expressions } = setup();
+	await manager.sync({ token: TOKEN, sessions: [A] });
+	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
+	const handlers = connections.get(A.id)!.handlers;
+	for (const ref of [12, "", null, true, { ref: "e1" }]) {
+		await assert.rejects(handlers.snapshot({ tabId, ref }), { message: "snapshot ref must be an element reference like e12." }, JSON.stringify(ref));
+	}
+	assert.deepEqual(expressions, []);
+});
+
+test("snapshot with ref returns the element text with the page risk attached", async () => {
+	const element = { url: "https://a.test/", title: "A", ref: "e20", role: "div", text: "Dec 3\nWe've updated our list.", length: 29 };
+	const signals = { fields: [{ type: "password", autocomplete: "", name: "", id: "", label: "" }], submits: [], frames: [], headings: [] };
+	const { connections, manager, expressions } = setup({}, {}, undefined, {
+		evaluate: (expression) => (expression === elementTextExpression("e20") ? element : expression === pageRiskExpression() ? signals : undefined),
+	});
+	await manager.sync({ token: TOKEN, sessions: [A] });
+	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
+	const result = await connections.get(A.id)!.handlers.snapshot({ tabId, ref: "e20" });
+	assert.deepEqual(result, { ...element, risk: isRiskyPage("https://a.test/", [], signals) });
+	assert.deepEqual(expressions, [elementTextExpression("e20"), pageRiskExpression()]);
 });
 
 test("screenshots are JPEG 60 of the visible viewport, at most 1024 px wide", async () => {
