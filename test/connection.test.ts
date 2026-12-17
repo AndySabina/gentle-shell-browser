@@ -5,18 +5,19 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import WebSocket, { WebSocketServer } from "ws";
 import { startBridge } from "../src/bridge.ts";
-import { Connection } from "../extension/lib/connection.js";
+import { Connection, REFUSED_RETRY_MAX_MS, REFUSED_RETRY_MIN_MS } from "../extension/lib/connection.js";
 
 const TOKEN = "t".repeat(43);
 const ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const SESSION = "c2Vzc2lvbi1pZC0xMjM0NQ";
 
-function extension(handlers: Record<string, (params: any) => any> = {}, build?: string | (() => Promise<string>)) {
+function extension(handlers: Record<string, (params: any) => any> = {}, build?: string | (() => Promise<string>), refusedRetryMs?: { min: number; max: number }) {
 	const states: string[] = [];
 	const connection = new Connection({
 		createSocket: (url: string) => new WebSocket(url, { origin: ORIGIN }) as unknown as globalThis.WebSocket,
 		version: "0.1.0",
 		build,
+		refusedRetryMs,
 		handlers,
 		onState: (state: string) => states.push(state),
 	});
@@ -58,7 +59,7 @@ test("the hello carries the build, given as a string or a promise, and the sessi
 	}
 });
 
-test("a stale token cannot verify the session's proof: untrusted, not retried", async () => {
+test("a stale token cannot verify the session's proof: untrusted, not retried right away", async () => {
 	const bridge = await startBridge({ token: TOKEN, port: 0, sessionId: SESSION, handlers: {} });
 	const { connection, states } = extension();
 	try {
@@ -262,18 +263,25 @@ test("a replaced connection waits, then the next ensure reconnects it to the sam
 	}
 });
 
-test("ensure does not reconnect an unauthorized or untrusted connection", async () => {
+/** Answers the hello with a valid challenge for TOKEN. */
+function challenge(socket: WebSocket, message: any) {
+	const serverNonce = randomBytes(32).toString("base64url");
+	socket.send(JSON.stringify({ kind: "challenge", sessionId: SESSION, serverNonce, proof: proof(TOKEN, "server", message.clientNonce, serverNonce) }));
+}
+
+test("a refused connection waits 1 minute, doubling up to 5 minutes, before it tries again", () => {
+	assert.equal(REFUSED_RETRY_MIN_MS, 60_000);
+	assert.equal(REFUSED_RETRY_MAX_MS, 300_000);
+});
+
+test("an unauthorized or untrusted connection retries by itself, slowly, and ensure does not cut the wait short", async () => {
 	const replies: [string, (socket: WebSocket, message: any) => void][] = [
-		["unauthorized", (socket, message) => {
-			if (message.kind !== "hello") return socket.close(4401, "unauthorized");
-			const serverNonce = randomBytes(32).toString("base64url");
-			socket.send(JSON.stringify({ kind: "challenge", sessionId: SESSION, serverNonce, proof: proof(TOKEN, "server", message.clientNonce, serverNonce) }));
-		}],
+		["unauthorized", (socket, message) => (message.kind === "hello" ? challenge(socket, message) : socket.close(4401, "unauthorized"))],
 		["untrusted", (socket) => socket.send(JSON.stringify({ kind: "welcome" }))],
 	];
 	for (const [state, reply] of replies) {
 		const fake = await fakeServer(reply);
-		const { connection, states } = extension();
+		const { connection, states } = extension({}, undefined, { min: 300, max: 600 });
 		try {
 			connection.open({ port: fake.port, token: TOKEN, sessionId: SESSION });
 			await waitUntil(() => connection.state === state);
@@ -281,10 +289,55 @@ test("ensure does not reconnect an unauthorized or untrusted connection", async 
 			await new Promise((resolve) => setTimeout(resolve, 100));
 			assert.deepEqual(states, ["connecting", state], state);
 			assert.equal(fake.connections(), 1, state);
+			await waitUntil(() => fake.connections() === 2 && connection.state === state);
+			assert.deepEqual(states, ["connecting", state, "connecting", state], state);
+			await assert.rejects(connection.call("approve", {}), { message: "Not connected to Gentle Shell" });
 		} finally {
 			connection.close();
 			await fake.close();
 		}
+		assert.equal(connection.state, "off", state);
+	}
+});
+
+test("a refused connection connects once the session can prove itself again", async () => {
+	let hellos = 0;
+	const fake = await fakeServer((socket, message) => {
+		if (message.kind === "hello") {
+			hellos++;
+			if (hellos === 1) return socket.close(4401, "unauthorized");
+			return challenge(socket, message);
+		}
+		if (message.kind === "auth") socket.send(JSON.stringify({ kind: "welcome" }));
+	});
+	const { connection, states } = extension({}, undefined, { min: 100, max: 200 });
+	try {
+		connection.open({ port: fake.port, token: TOKEN, sessionId: SESSION });
+		await waitUntil(() => connection.state === "connected");
+		assert.deepEqual(states, ["connecting", "unauthorized", "connecting", "connected"]);
+		assert.equal(fake.connections(), 2);
+	} finally {
+		connection.close();
+		await fake.close();
+	}
+});
+
+test("a handshake the session timed out is retried like a dropped connection, not refused", async () => {
+	const bridge = await startBridge({ token: TOKEN, port: 0, sessionId: SESSION, helloTimeoutMs: 100, handlers: {} });
+	let builds = 0;
+	// The first hello comes too late (a service worker waking up slowly); the next one is on time.
+	const slowFirst = async () => {
+		if (builds++ === 0) await new Promise((resolve) => setTimeout(resolve, 300));
+		return "0123456789abcdef";
+	};
+	const { connection, states } = extension({}, slowFirst, { min: 60_000, max: 60_000 });
+	try {
+		connection.open({ port: bridge.port, token: TOKEN, sessionId: SESSION });
+		await waitUntil(() => connection.state === "connected" && bridge.connected() !== undefined, 4000);
+		assert.deepEqual(states, ["connecting", "waiting", "connecting", "connected"]);
+	} finally {
+		connection.close();
+		await bridge.close();
 	}
 });
 

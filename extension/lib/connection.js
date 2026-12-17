@@ -4,12 +4,18 @@
 // The token never leaves the extension: the session first proves it knows the
 // token (an HMAC over both nonces and its session id), then the extension
 // proves it the same way. A listener that cannot prove it, or that names
-// another session than the one asked for, is "untrusted" and is not retried.
+// another session than the one asked for, is "untrusted"; a session that refuses
+// the extension's proof leaves it "unauthorized". Both are retried, but only
+// slowly, so one failed handshake (a service worker waking up, a session that
+// restarted) never leaves a session without Chrome for good.
 
 import { Peer } from "./rpc.js";
 
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 15_000;
+/** How long an unauthorized or untrusted connection waits before it tries again, doubling up to the max. */
+export const REFUSED_RETRY_MIN_MS = 60_000;
+export const REFUSED_RETRY_MAX_MS = 300_000;
 const CLOSE_UNAUTHORIZED = 4401;
 const CLOSE_REPLACED = 4000;
 const SERVER_PROOF = "gentle-chrome/server";
@@ -24,6 +30,7 @@ const CLIENT_PROOF = "gentle-chrome/client";
  *   handlers: Record<string, (params: any) => any>,
  *   onState?: (state: ConnectionState) => void,
  *   crypto?: Crypto,
+ *   refusedRetryMs?: {min: number, max: number},
  * }} ConnectionDeps
  * @typedef {{port: number, token: string, sessionId?: string}} Pairing
  */
@@ -58,6 +65,10 @@ export class Connection {
 		/** @type {Pairing | undefined} */
 		this.pairing = undefined;
 		this.retryMs = RETRY_MIN_MS;
+		this.refusedRetry = deps.refusedRetryMs ?? { min: REFUSED_RETRY_MIN_MS, max: REFUSED_RETRY_MAX_MS };
+		this.refusedMs = this.refusedRetry.min;
+		/** True while a refused connection waits for its slow retry, which ensure() does not cut short. */
+		this.refused = false;
 		/** @type {ReturnType<typeof setTimeout> | undefined} */
 		this.retryTimer = undefined;
 		this.crypto = deps.crypto ?? globalThis.crypto;
@@ -70,11 +81,14 @@ export class Connection {
 	open(pairing) {
 		this.pairing = pairing;
 		this.retryMs = RETRY_MIN_MS;
+		this.refusedMs = this.refusedRetry.min;
+		this.refused = false;
 		this.connect();
 	}
 
 	close() {
 		this.pairing = undefined;
+		this.refused = false;
 		clearTimeout(this.retryTimer);
 		const socket = this.socket;
 		this.drop("Disconnected from Gentle Shell");
@@ -82,9 +96,9 @@ export class Connection {
 		this.setState("off");
 	}
 
-	/** Reconnects if enabled and idle; safe to call from a periodic alarm. */
+	/** Reconnects if enabled and idle; safe to call from a periodic alarm. A refused connection keeps its slow wait. */
 	ensure() {
-		if (this.pairing && !this.socket) this.connect();
+		if (this.pairing && !this.socket && !this.refused) this.connect();
 	}
 
 	/**
@@ -101,6 +115,7 @@ export class Connection {
 	connect() {
 		if (!this.pairing || this.socket) return;
 		clearTimeout(this.retryTimer);
+		this.refused = false;
 		const { port, token, sessionId: expectedSession } = this.pairing;
 		this.setState("connecting");
 		let socket;
@@ -145,6 +160,7 @@ export class Connection {
 				stage = "done";
 				this.peer = peer;
 				this.retryMs = RETRY_MIN_MS;
+				this.refusedMs = this.refusedRetry.min;
 				this.setState("connected");
 				return;
 			}
@@ -170,10 +186,7 @@ export class Connection {
 			if (this.socket !== socket) return;
 			this.drop("Gentle Shell disconnected");
 			if (!this.pairing) return this.setState("off");
-			if (event.code === CLOSE_UNAUTHORIZED) {
-				this.pairing = undefined;
-				return this.setState("unauthorized");
-			}
+			if (event.code === CLOSE_UNAUTHORIZED) return this.refuse("unauthorized");
 			// Another client took the session: no retry of our own, so two clients
 			// do not replace each other in a loop; the next ensure() takes it back.
 			if (event.code === CLOSE_REPLACED) return this.setState("replaced");
@@ -193,16 +206,28 @@ export class Connection {
 	}
 
 	/**
-	 * The listener could not prove it knows the token: close, and do not retry
-	 * until it is opened again (the popup switch, or a new token).
+	 * The listener could not prove it knows the token: close, and try again
+	 * only after the slow wait (or at once when opened again: the popup switch, or a new token).
 	 * @param {WebSocket} socket
 	 */
 	distrust(socket) {
 		if (this.socket !== socket) return;
-		this.pairing = undefined;
 		this.drop("Gentle Shell could not prove it is yours");
 		socket.close();
-		this.setState("untrusted");
+		this.refuse("untrusted");
+	}
+
+	/**
+	 * Shows the refusal and schedules the slow retry. The next attempt proves
+	 * everything again from scratch, and the token never travels.
+	 * @param {"unauthorized" | "untrusted"} state
+	 */
+	refuse(state) {
+		this.setState(state);
+		clearTimeout(this.retryTimer);
+		this.refused = true;
+		this.retryTimer = setTimeout(() => this.connect(), this.refusedMs);
+		this.refusedMs = Math.min(this.refusedMs * 2, this.refusedRetry.max);
 	}
 
 	/** @param {string} token */
