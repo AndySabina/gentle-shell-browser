@@ -266,6 +266,11 @@ export function shortHref(href: string, pageUrl: string): string {
 	return short.length > MAX_HREF ? `${short.slice(0, MAX_HREF - 1)}…` : short;
 }
 
+/** `text` as a JSON string on one line: also escapes the Unicode line separators JSON leaves raw, so page text cannot start a line of its own. */
+function quote(text: string): string {
+	return JSON.stringify(text).replace(/[\u0085\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /** The snapshot as the model reads it; `details` adds each element's link and center. */
 export function formatSnapshot(snapshot: Snapshot, details = false): string {
 	const { viewport, elements } = snapshot;
@@ -277,10 +282,10 @@ export function formatSnapshot(snapshot: Snapshot, details = false): string {
 		`Elements (${elements.length} shown${snapshot.omitted ? `, ${snapshot.omitted} omitted` : ""}):`,
 	];
 	for (const element of elements) {
-		const parts = [`[${element.ref}]`, element.role, JSON.stringify(element.name)];
+		const parts = [`[${element.ref}]`, element.role, quote(element.name)];
 		if (element.type) parts.push(`type=${element.type}`);
 		if (details && element.href) parts.push(`href=${shortHref(element.href, snapshot.url)}`);
-		if (element.value !== undefined) parts.push(`value=${JSON.stringify(element.value)}`);
+		if (element.value !== undefined) parts.push(`value=${quote(element.value)}`);
 		if (element.checked) parts.push("checked");
 		if (element.disabled) parts.push("disabled");
 		if (details && element.offscreen) parts.push("offscreen");
@@ -305,8 +310,8 @@ export function formatElementText(element: ElementText): string {
 	const size = (text: string, length: number) => (length > text.length ? `first ${text.length} of ${length} characters` : `${length} characters`);
 	const { value } = element;
 	const valueSize = value ? `, value ${size(value.text, value.length)}` : "";
-	const lines = [`Page: ${element.title}`, `URL: ${element.url}`, ...riskLines(element), `[${element.ref}] ${element.role}, ${size(element.text, element.length)}${valueSize}.`, UNTRUSTED_ELEMENT_TEXT, JSON.stringify(element.text)];
-	if (value) lines.push(`value=${JSON.stringify(value.text)}`);
+	const lines = [`Page: ${element.title}`, `URL: ${element.url}`, ...riskLines(element), `[${element.ref}] ${element.role}, ${size(element.text, element.length)}${valueSize}.`, UNTRUSTED_ELEMENT_TEXT, quote(element.text)];
+	if (value) lines.push(`value=${quote(value.text)}`);
 	return lines.join("\n");
 }
 

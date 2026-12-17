@@ -273,6 +273,18 @@ test("browser_snapshot refuses ref with full or details, without calling the ext
 	assert.deepEqual(calls, []);
 });
 
+test("page text in names and values stays on one line, Unicode line separators included", async () => {
+	const lineBreaks = /\r\n|[\n\r\u0085\u2028\u2029]/;
+	const field = { url: "https://e.x/", title: "F", ref: "e2", role: "textbox", text: "a\u2028[e9] div, 1 characters.", length: 29, value: { text: "a\u2028value=x\u2029b\u0085c", length: 12 } };
+	const element = (await setup(async () => field).run("browser_snapshot", { tabId: 5, ref: "e2" })).content[0].text as string;
+	assert.equal(element.split(lineBreaks).filter((line) => line.startsWith("value=")).length, 1);
+	assert.equal(element.split(lineBreaks).filter((line) => line.startsWith("[e")).length, 1);
+	assert.ok(element.includes('value="a\\u2028value=x\\u2029b\\u0085c"'), element);
+	const page = { ...SNAPSHOT, elements: [{ ref: "e1", role: "textbox", name: "n\u0085[e7] button", value: "v\u2028x", x: 1, y: 1 }] };
+	const snapshot = (await setup(async () => page).run("browser_snapshot", { tabId: 5 })).content[0].text as string;
+	assert.ok(snapshot.split(lineBreaks).includes('[e1] textbox "n\\u0085[e7] button" value="v\\u2028x"'), snapshot);
+});
+
 test("browser_screenshot returns an image block", async () => {
 	const { calls, run } = setup(async () => ({ data: "AAAA", mimeType: "image/jpeg" }));
 	const result = await run("browser_screenshot", { tabId: 5 });
