@@ -11,13 +11,21 @@
  * (at most 80; `offscreen` counts the visible ones left out) and the text of
  * text nodes whose parent element intersects it (at most 1500 characters).
  * With `full` it covers the whole page: 300 elements, offscreen ones included,
- * and the text of every visible text node up to 6000 characters. In both
- * modes the text leaves out text inside a listed element: its name already
- * carries it.
- * @param {{ full?: boolean }} [options]
+ * and the text of every visible text node up to 6000 characters. Names are
+ * cut at 80 characters (`clipped` counts them). In both modes the text leaves
+ * out text inside a listed element whose name is whole: its name already
+ * carries it. The text of an element whose name was cut stays in.
+ *
+ * With `ref` it reads only the element behind that ref of the latest
+ * snapshot: its whole name, found as the snapshot finds it, with its line
+ * breaks, and for a text field its whole value (never a password's), each at
+ * most 6000 characters with its full length. Null when the ref is unknown or
+ * the element left the page.
+ * @param {{ full?: boolean, ref?: string }} [options]
  */
 function snapshotPage(options) {
 	const full = options?.full === true;
+	const MAX_ELEMENT_TEXT = 6000;
 	const MAX_ELEMENTS = full ? 300 : 80;
 	const MAX_TEXT = full ? 6000 : 1500;
 	const MAX_NAME = 80;
@@ -26,11 +34,6 @@ function snapshotPage(options) {
 		...["button", "link", "checkbox", "radio", "tab", "menuitem", "option", "switch", "textbox", "combobox"].map((role) => `[role=${role}]`),
 	].join(",");
 	const g = /** @type {any} */ (globalThis);
-	g.__gentleIds ??= new WeakMap();
-	g.__gentleNext ??= 1;
-	/** @type {Map<string, Element>} */
-	const refs = new Map();
-	g.__gentleRefs = refs;
 
 	const collapse = (/** @type {unknown} */ text) => String(text ?? "").replace(/\s+/g, " ").trim();
 	const clip = (/** @type {string} */ text, /** @type {number} */ max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -55,8 +58,22 @@ function snapshotPage(options) {
 		return tag;
 	};
 
-	/** @param {Element} el */
-	const nameOf = (el) => {
+	/** The text of `text` with each line collapsed and empty lines left out. */
+	const lines = (/** @type {unknown} */ text) =>
+		String(text ?? "")
+			.split("\n")
+			.map(collapse)
+			.filter(Boolean)
+			.join("\n");
+	/** Listed elements whose name was cut. */
+	const cut = new Set();
+
+	/**
+	 * The name of `el`, cut at MAX_NAME; `whole` keeps all of it, with its line breaks.
+	 * @param {Element} el
+	 * @param {boolean} [whole]
+	 */
+	const nameOf = (el, whole = false) => {
 		const html = /** @type {HTMLInputElement} */ (el);
 		const labelledBy = el.getAttribute("aria-labelledby");
 		const candidates = [
@@ -70,11 +87,38 @@ function snapshotPage(options) {
 			el.tagName === "INPUT" && ["button", "submit", "reset"].includes(html.type) && html.value,
 		];
 		for (const candidate of candidates) {
+			if (whole && lines(candidate || "")) return lines(candidate);
 			const text = collapse(candidate || "");
+			if (text.length > MAX_NAME) cut.add(el);
 			if (text) return clip(text, MAX_NAME);
 		}
 		return "";
 	};
+	/** Whether `el` holds a value the model may read, as the snapshot's `value=`. */
+	const hasValue = (/** @type {Element} */ el) =>
+		["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && !["checkbox", "radio", "button", "submit", "reset", "image"].includes(/** @type {HTMLInputElement} */ (el).type);
+	/** The value of `el`, with a password masked. */
+	const valueOf = (/** @type {HTMLInputElement} */ input) => (input.type === "password" ? (input.value ? "••••" : "") : String(input.value ?? ""));
+
+	if (typeof options?.ref === "string") {
+		const el = /** @type {Map<string, Element> | undefined} */ (g.__gentleRefs)?.get(options.ref);
+		if (!el || !el.isConnected) return null;
+		const name = nameOf(el, true);
+		/** @type {Record<string, unknown>} */
+		const element = { url: location.href, title: document.title, ref: options.ref, role: roleOf(el), text: name.slice(0, MAX_ELEMENT_TEXT), length: name.length };
+		if (hasValue(el)) {
+			const value = valueOf(/** @type {HTMLInputElement} */ (el));
+			element.value = value.slice(0, MAX_ELEMENT_TEXT);
+			element.valueLength = value.length;
+		}
+		return element;
+	}
+
+	g.__gentleIds ??= new WeakMap();
+	g.__gentleNext ??= 1;
+	/** @type {Map<string, Element>} */
+	const refs = new Map();
+	g.__gentleRefs = refs;
 
 	/** @param {Element} el */
 	const visibleBox = (el) => {
@@ -114,9 +158,7 @@ function snapshotPage(options) {
 		const entry = { ref: id, role, name: nameOf(el) };
 		if (el.tagName === "INPUT") entry.type = input.type;
 		if (el.tagName === "A") entry.href = /** @type {HTMLAnchorElement} */ (el).href;
-		if (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && !["checkbox", "radio", "button", "submit", "reset", "image"].includes(input.type)) {
-			entry.value = input.type === "password" ? (input.value ? "••••" : "") : clip(String(input.value ?? ""), MAX_NAME);
-		}
+		if (hasValue(el)) entry.value = clip(valueOf(input), MAX_NAME);
 		const ariaChecked = el.getAttribute("aria-checked");
 		if (input.checked === true || ariaChecked === "true") entry.checked = true;
 		if (/** @type {HTMLButtonElement} */ (el).disabled === true || el.getAttribute("aria-disabled") === "true") entry.disabled = true;
@@ -128,7 +170,7 @@ function snapshotPage(options) {
 		elements.push(entry);
 	}
 
-	const listed = new Set(refs.values());
+	const listed = new Set([...refs.values()].filter((el) => !cut.has(el)));
 	/** @type {Map<Element, boolean>} */
 	const named = new Map();
 	/** Whether `el` is a listed element or inside one. */
@@ -181,6 +223,7 @@ function snapshotPage(options) {
 		elements,
 		omitted,
 		offscreen,
+		clipped: cut.size,
 		iframes: document.querySelectorAll("iframe, frame").length,
 		text: clip(pageText(), MAX_TEXT),
 	};
@@ -268,6 +311,15 @@ function pageInfo() {
  */
 export function snapshotExpression(options = {}) {
 	return `(${snapshotPage.toString()})(${JSON.stringify({ full: options.full === true })})`;
+}
+
+/**
+ * Expression for Debugger.evaluate that returns the full text of `ref`, or
+ * null when the ref is stale or unknown.
+ * @param {string} ref
+ */
+export function elementTextExpression(ref) {
+	return `(${snapshotPage.toString()})(${JSON.stringify({ ref: String(ref) })})`;
 }
 
 /**

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { snapshotExpression } from "../extension/lib/page.js";
+import { elementTextExpression, snapshotExpression } from "../extension/lib/page.js";
 
 const WIDTH = 1000;
 const HEIGHT = 800;
@@ -150,4 +150,82 @@ test("the text leaves out what the listed elements already name, in both modes",
 	const { result } = snapshot([...many, extra], { text: [{ value: "Extra", parent: extra }, { value: "in 3", parent: many[3] }] });
 	assert.equal(result.omitted, 1);
 	assert.equal(result.text, "Extra");
+});
+
+test("a name over 80 characters is cut with …, counted in clipped, and its text stays in the page text, in both modes", () => {
+	const sentence = "We've updated our subprocessor list with two additions: Parallel Web Systems, which provides web search.";
+	const card = button(sentence, { left: 0, top: 10, width: WIDTH, height: 60 });
+	const save = button("Save", { left: 10, top: 100 });
+	const text = [
+		{ value: sentence, parent: card },
+		{ value: "Save", parent: save },
+	];
+	for (const full of [false, true]) {
+		const { result } = snapshot([card, save], { full, text });
+		assert.equal(result.elements[0].name, `${sentence.slice(0, 79)}…`, String(full));
+		assert.equal(result.elements[0].name.length, 80, String(full));
+		assert.equal(result.elements[1].name, "Save", String(full));
+		assert.equal(result.clipped, 1, String(full));
+		assert.equal(result.text, sentence, String(full));
+	}
+	const { result } = snapshot([save], { text });
+	assert.equal(result.clipped, 0);
+});
+
+/** Runs the element text expression against `scope`, the page's globalThis of an earlier snapshot. */
+function elementText(ref: string, scope: object) {
+	const run = new Function("document", "location", "globalThis", `return ${elementTextExpression(ref)};`);
+	return run({ title: "Fake page" }, { href: "https://example.com/" }, scope);
+}
+
+test("the element text expression returns the full text of a ref, keeping its lines, at most 6000 characters", () => {
+	const sentence = `Dec 3, 2026\n\n  We've updated   our subprocessor list with two additions: ${"x".repeat(100)}  \n`;
+	const card = { ...button(sentence, { left: 0, top: 10 }), tagName: "DIV" };
+	const long = { ...button("y".repeat(9000), { left: 0, top: 100 }), tagName: "DIV" };
+	const { scope } = snapshot([card, long], {});
+	assert.deepEqual(elementText("e1", scope), {
+		url: "https://example.com/",
+		title: "Fake page",
+		ref: "e1",
+		role: "div",
+		text: `Dec 3, 2026\nWe've updated our subprocessor list with two additions: ${"x".repeat(100)}`,
+		length: 168,
+	});
+	const cut = elementText("e2", scope);
+	assert.equal(cut.text, "y".repeat(6000));
+	assert.equal(cut.length, 9000);
+	assert.equal(elementText("e9", scope), null);
+	assert.equal(elementText("e1", {}), null);
+	assert.equal(elementText("e1", { __gentleRefs: new Map([["e1", { ...card, isConnected: false }]]) }), null);
+});
+
+test("the element text of a text field adds its whole value, a password is never revealed, and a checkbox gives its label", () => {
+	const field = (type: string, value: string, label = "") => ({ ...button("", { left: 0, top: 10 }), tagName: "INPUT", type, value, innerText: "", labels: label ? [{ innerText: label }] : [] });
+	const notes = { ...field("text", "z".repeat(200), "Notes"), tagName: "TEXTAREA" };
+	const secret = field("password", "hunter2", "Password");
+	const agree = field("checkbox", "user-4711", "I agree ".repeat(15));
+	const { scope, result } = snapshot([notes, secret, agree], {});
+	assert.equal(result.clipped, 1);
+	assert.deepEqual(elementText("e1", scope), { url: "https://example.com/", title: "Fake page", ref: "e1", role: "textbox", text: "Notes", length: 5, value: "z".repeat(200), valueLength: 200 });
+	const password = elementText("e2", scope);
+	assert.equal(password.value, "••••");
+	assert.equal(JSON.stringify(password).includes("hunter2"), false);
+	assert.deepEqual(elementText("e3", scope), { url: "https://example.com/", title: "Fake page", ref: "e3", role: "checkbox", text: "I agree ".repeat(15).trim(), length: 119 });
+});
+
+test("the element text finds the name as the snapshot does: a link named by its image alt gives the alt", () => {
+	const alt = "A".repeat(120);
+	const link = { ...button("", { left: 0, top: 10 }), tagName: "A", href: "https://x.test/", querySelector: () => ({ getAttribute: () => alt }) } as unknown as Element;
+	const { scope, result } = snapshot([link], {});
+	assert.equal(result.clipped, 1);
+	assert.equal(elementText("e1", scope).text, alt);
+});
+
+test("a name of 80 characters is whole, 81 is cut", () => {
+	for (const [size, cut] of [[80, 0], [81, 1]] as const) {
+		const el = button("y".repeat(size), { left: 0, top: 10 });
+		const { result } = snapshot([el], { text: [{ value: "y".repeat(size), parent: el }] });
+		assert.equal(result.clipped, cut, String(size));
+		assert.equal(result.text, cut ? "y".repeat(size) : "", String(size));
+	}
 });
