@@ -104,6 +104,14 @@ test("the README and the guide name only the browser tools that exist, and list 
 	}
 });
 
+test("the README, the guide and the architecture notes point a background-tab screenshot at browser_act activate", () => {
+	for (const path of [readmePath, guidePath, join(root, "docs/ARCHITECTURE.md")]) {
+		const text = read(path);
+		assert.match(text, /`activate`/, `${relative(root, path)} names activate`);
+		assert.doesNotMatch(text, /Switch to the tab if you want screenshots to work/, `${relative(root, path)} drops the old advice`);
+	}
+});
+
 test("the README and the guide add the package with the private layout's pi", () => {
 	for (const path of [readmePath, guidePath]) {
 		assert.ok(read(path).includes('~/.local/share/gentle-shell/install/bin/pi install "$PWD"'), `${relative(root, path)} names the private pi install command`);

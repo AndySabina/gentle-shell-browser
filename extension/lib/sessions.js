@@ -413,6 +413,7 @@ export class SessionManager {
  *     scroll: (params: any, scope: import("./actions.js").ActionScope) => Promise<unknown>,
  *     navigate: (params: any, scope: import("./actions.js").ActionScope) => Promise<unknown>,
  *     upload: (params: any, scope: import("./actions.js").ActionScope) => Promise<unknown>,
+ *     activate: (tabId: number, activateTab: () => Promise<unknown>, scope: import("./actions.js").ActionScope) => Promise<unknown>,
  *   },
  *   cdp: {evaluate: (tabId: number, expression: string) => Promise<any>, send: (tabId: number, method: string, params?: object) => Promise<any>},
  *   settings: () => Promise<{level: string, riskyDomains: readonly string[], rules?: unknown}>,
@@ -447,7 +448,8 @@ export function sessionHandlers(manager, session, deps) {
 
 	/**
 	 * Confinement boundary: resolves a tab only if it is in this session's group.
-	 * Never activates it: the user may be working in another tab.
+	 * Never activates it: the user may be working in another tab. Only the
+	 * agent's explicit `activate` step does.
 	 * @param {any} params
 	 */
 	async function groupTab(params) {
@@ -514,7 +516,12 @@ export function sessionHandlers(manager, session, deps) {
 			let timer;
 			const timeout = new Promise((_, reject) => {
 				timer = setTimeout(
-					() => reject(new Error(`Tab ${tabId} is in the background, where Chrome does not paint it, so no screenshot could be taken. Use browser_snapshot instead, or ask the user to switch to that tab.`)),
+					() =>
+						reject(
+							new Error(
+								`Tab ${tabId} is in the background, where Chrome does not paint it, so no screenshot could be taken. Call browser_act with action "activate" to bring it to the front, or use browser_snapshot instead.`,
+							),
+						),
 					deps.screenshotTimeoutMs ?? SCREENSHOT_TIMEOUT_MS,
 				);
 			});
@@ -531,6 +538,12 @@ export function sessionHandlers(manager, session, deps) {
 		scroll: act("scroll"),
 		navigate: act("navigate"),
 		upload: act("upload"),
+		// Brings a group tab to the front of its window, for a screenshot; asks nothing.
+		/** @param {any} params */
+		activate: tracked(session, async (params) => {
+			const tabId = await groupTab(params);
+			return actions.activate(tabId, () => session.group.activate(tabId), scope);
+		}),
 		cancel: async () => {
 			await manager.cancel(session);
 			return { cancelled: true };

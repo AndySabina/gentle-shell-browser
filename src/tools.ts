@@ -120,7 +120,7 @@ export function setBrowserToolsActive(pi: Pick<ExtensionAPI, "getActiveTools" | 
 	if (next.length !== current.length) pi.setActiveTools(next);
 }
 
-const ACTIONS = ["click", "type", "key", "scroll", "navigate", "open", "back", "forward", "reload", "upload"] as const;
+const ACTIONS = ["click", "type", "key", "scroll", "navigate", "open", "back", "forward", "reload", "upload", "activate"] as const;
 type Action = (typeof ACTIONS)[number];
 
 interface ActParams {
@@ -158,6 +158,8 @@ const FIELDS: Record<Action, (keyof ActParams)[]> = {
 	reload: ["tabId", "risky"],
 	// The session sends the checked files itself (uploadRequest); upload takes no risky flag: it always asks unless the chat is allowed.
 	upload: ["tabId", "ref"],
+	// Never asks: it only changes which group tab its window shows.
+	activate: ["tabId"],
 };
 
 /** Whether `files` is a list of 1 to 10 paths. */
@@ -226,6 +228,8 @@ function doneLine(params: ActParams, result: ActionResult): string {
 			return `Went back in ${tab}.`;
 		case "forward":
 			return `Went forward in ${tab}.`;
+		case "activate":
+			return `Tab ${params.tabId} is now the active tab of its window.`;
 		default:
 			return `Reloaded ${tab}.`;
 	}
@@ -363,7 +367,7 @@ export function registerBrowserTools(
 		executionMode: "sequential",
 		defaultActive: false,
 		description:
-			'One step in a group tab (tabId; not for open). click: ref, or x,y in viewport CSS px. type: text into ref or the focus; clear empties it, submit presses Enter. key: e.g. Enter, Control+a. scroll: deltaY > 0 is down (600 ≈ a screen). navigate/open: url (open: new tab; incognito: true for incognito). upload: ref (a file input or what opens its chooser), files: 1-10 absolute paths; sensitive files are refused. Use refs from the latest browser_snapshot (preferred). May wait for user approval; on "The user did not approve:" do not retry unless asked. STOP ends the run: do not retry. risky: true only adds an approval.',
+			'One step in a group tab (tabId; not for open). click: ref, or x,y in viewport CSS px. type: text into ref or the focus; clear empties it, submit presses Enter. key: e.g. Enter, Control+a. scroll: deltaY > 0 is down (600 ≈ a screen). navigate/open: url (open: new tab; incognito: true for incognito). upload: ref (a file input or what opens its chooser), files: 1-10 absolute paths; sensitive files are refused. activate: bring the tab to the front of its window, for browser_screenshot. Use refs from the latest browser_snapshot (preferred). May wait for user approval; on "The user did not approve:" do not retry unless asked. STOP ends the run: do not retry. risky: true only adds an approval.',
 		parameters: Type.Object({
 			action: Type.Enum([...ACTIONS]),
 			tabId: Type.Optional(tabIdField),
