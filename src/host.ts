@@ -145,7 +145,8 @@ export function nativeHostFiles(options: { nodePath: string; hostScript: string;
 		`%SystemRoot%\\System32\\wsl.exe --list --running --quiet | ${find} || goto stopped`,
 		":run",
 		run,
-		"exit /b",
+		// Keep the helper's exit code, as the one-line launcher did.
+		"exit /b %ERRORLEVEL%",
 		":stopped",
 		`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -EncodedCommand ${wslStoppedCommand()} 2>nul`,
 	];

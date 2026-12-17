@@ -122,6 +122,21 @@ test("the WSL launcher answers wsl-stopped instead of starting a stopped distrib
 	assert.equal(EXTENSION_WSL_STOPPED, WSL_STOPPED);
 });
 
+test("the WSL launcher matches the distribution literally and as a whole line", () => {
+	const base = { nodePath: "/n", hostScript: "/h.ts", extensionId: "abcdefghijklmnopabcdefghijklmnop", hostDirWindows: "C:\\x", configDir: "/c" };
+	for (const distro of ["Debian.12", "Ubuntu-24.04", "Ubuntu_x"]) {
+		const bat = nativeHostFiles({ ...base, distro }).bat;
+		assert.ok(bat.includes(`findstr.exe /i /l /x /c:"${distro}" >nul || goto stopped\r\n`), bat);
+		assert.equal(bat.split("\r\n").filter((line) => line.includes(`wsl.exe -d ${distro} -e "/n"`)).length, 1);
+	}
+});
+
+test("the WSL launcher keeps the helper's exit code on the run path", () => {
+	const base = { nodePath: "/n", hostScript: "/h.ts", extensionId: "abcdefghijklmnopabcdefghijklmnop", hostDirWindows: "C:\\x", configDir: "/c" };
+	const lines = nativeHostFiles({ ...base, distro: "Ubuntu" }).bat.split("\r\n");
+	assert.equal(lines[lines.findIndex((line) => line.includes("wsl.exe -d Ubuntu ")) + 1], "exit /b %ERRORLEVEL%");
+});
+
 test("nativeHostFiles builds the Chrome host manifest and a CRLF batch file with an unquoted distro", () => {
 	const options = {
 		nodePath: "/usr/bin/node",
@@ -146,7 +161,7 @@ test("nativeHostFiles builds the Chrome host manifest and a CRLF batch file with
 			'%SystemRoot%\\System32\\wsl.exe --list --running --quiet | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu" >nul || goto stopped',
 			":run",
 			'%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"',
-			"exit /b",
+			"exit /b %ERRORLEVEL%",
 			":stopped",
 			`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodedCommand(nativeHostFiles({ ...options, distro: "Ubuntu" }).bat)} 2>nul`,
 			"",
