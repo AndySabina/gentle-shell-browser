@@ -363,11 +363,12 @@ export function installExtension(options: { sourceDir: string; targetDir: string
 	writeRecord(options.configDir, targetDir);
 	if (options.durableDir !== undefined && resolve(options.durableDir) !== resolve(options.configDir)) writeRecord(options.durableDir, targetDir);
 	mkdirSync(hostDir, { recursive: true });
+	// The files the launcher reads go first: an install that stops partway never leaves a launcher without them.
+	for (const [name, bytes] of Object.entries(host.extras ?? {})) writeFileSync(join(hostDir, name), bytes);
 	writeFileSync(join(hostDir, HOST_MANIFEST), manifestText(host.manifest));
 	const launcher = join(hostDir, host.launcherName);
 	writeFileSync(launcher, host.launcher, { mode: 0o755 });
 	if (host.launcherName === HOST_SH) chmodSync(launcher, 0o755);
-	for (const [name, bytes] of Object.entries(host.extras ?? {})) writeFileSync(join(hostDir, name), bytes);
 	return { build, targetDir, hostDir, registered: host.register() };
 }
 
