@@ -616,6 +616,24 @@ export class Actions {
 	}
 
 	/**
+	 * browser_act activate: makes a group tab the active tab of its window with
+	 * `activateTab`, so Chrome paints it. It asks nothing in any mode: it changes
+	 * which group tab shows, nothing on any page. It waits its turn like every
+	 * action, so STOP ends it, and checks the group right before.
+	 * @param {number} tabId a tab that passed the group boundary
+	 * @param {() => Promise<unknown>} activateTab
+	 * @param {ActionScope} [scope]
+	 * @returns {Promise<{tabId: number, active: true}>}
+	 */
+	activate(tabId, activateTab, scope) {
+		return this.exclusive(async (run) => {
+			await this.member(run, tabId);
+			await this.step(run, activateTab());
+			return { tabId, active: /** @type {const} */ (true) };
+		}, scope);
+	}
+
+	/**
 	 * Runs `start` (which begins a document load) inside a guard window that
 	 * already allows `allowedUrl`, then waits for the load.
 	 * @param {Run} run

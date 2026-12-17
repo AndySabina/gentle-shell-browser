@@ -1508,3 +1508,66 @@ test("outside incognito nothing changes: open and a normal tab still offer to sa
 	);
 	assert.deepEqual(saved, [["example.org", "navigate", "allow"], ["example.org", "click", "allow"]]);
 });
+
+// Issue #19: activate brings a group tab to the front of its window.
+
+test("activate asks for no approval in any mode, sends no input and brings the tab to the front", async () => {
+	for (const level of ["always", "remember", "never"]) {
+		const { actions, requests, sent, moves, log } = setup({ level, facts: PAY, approve: () => false });
+		const activated: number[] = [];
+		const result = await actions.activate(TAB, async () => void activated.push(TAB));
+		assert.deepEqual(result, { tabId: TAB, active: true }, level);
+		assert.deepEqual(activated, [TAB], level);
+		assert.deepEqual(requests, [], level);
+		assert.deepEqual(sent, [], level);
+		assert.deepEqual(moves, [], level);
+		assert.equal(log.some((entry) => entry.startsWith("approve")), false, level);
+	}
+});
+
+test("activate checks the group right before: a tab that left it is not activated, with the exact error", async () => {
+	const { actions } = setup({ inGroup: () => false });
+	const activated: number[] = [];
+	await assert.rejects(actions.activate(TAB, async () => void activated.push(TAB)), LEFT);
+	assert.equal(activated.length, 0);
+});
+
+test("activate runs with the session's scope: its group check and its owner, so stop(owner) ends it", async () => {
+	const B_TAB = 6;
+	const { move, release } = gate(B_TAB);
+	const { actions } = setup({ move });
+	const checked: number[] = [];
+	const running = actions.click({ tabId: B_TAB, ref: "e1" }, { owner: "B" });
+	const activated: number[] = [];
+	const queued = actions.activate(TAB, async () => void activated.push(TAB), { owner: "A", inGroup: async (tabId) => (checked.push(tabId), true) });
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	await actions.stop("A");
+	await assert.rejects(queued, { message: STOPPED });
+	release();
+	await running;
+	assert.equal(activated.length, 0);
+	assert.equal(checked.length, 0);
+	const done = await actions.activate(TAB, async () => void activated.push(TAB), { owner: "A", inGroup: async (tabId) => (checked.push(tabId), true) });
+	assert.deepEqual(done, { tabId: TAB, active: true });
+	assert.deepEqual(activated, [TAB]);
+	assert.deepEqual(checked, [TAB]);
+});
+
+test("STOP while activate waits its turn fails it and nothing is activated; the next one works", async () => {
+	let releaseMove: (value: unknown) => void = () => {};
+	let gated = true;
+	const { actions } = setup({ move: () => (gated ? new Promise((resolve) => (releaseMove = resolve)) : Promise.resolve(true)) });
+	const activated: number[] = [];
+	const inFlight = actions.click({ tabId: TAB, ref: "e1" });
+	const queued = actions.activate(TAB, async () => void activated.push(TAB));
+	await new Promise((resolve) => setImmediate(resolve));
+	await actions.stop();
+	await assert.rejects(inFlight, { message: STOPPED });
+	await assert.rejects(queued, { message: STOPPED });
+	gated = false;
+	releaseMove(true);
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(activated.length, 0);
+	assert.deepEqual(await actions.activate(TAB, async () => void activated.push(TAB)), { tabId: TAB, active: true });
+	assert.deepEqual(activated, [TAB]);
+});
