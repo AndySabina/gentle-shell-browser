@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TabGroup } from "../extension/lib/group.js";
-import { elementTextExpression, pageRiskExpression, snapshotExpression } from "../extension/lib/page.js";
+import { elementTextExpression, pageRiskExpression, settleExpression, snapshotExpression } from "../extension/lib/page.js";
 import { isRiskyPage } from "../extension/lib/policy.js";
 import { HELPER_MISSING, helperFromReply, INVALID_REPLY, isWslStopped, parseDiscovery, SessionManager, sessionHandlers } from "../extension/lib/sessions.js";
 
@@ -569,6 +569,39 @@ test("snapshot reads the viewport by default and the whole page only with full: 
 		snapshotExpression({ full: true }),
 	]);
 	assert.notEqual(snapshotExpression({ full: true }), snapshotExpression({ full: false }));
+});
+
+test("snapshot waits for the page to settle before reading it, and only without ref", async () => {
+	const { connections, manager, expressions } = setup({}, {}, undefined, {
+		evaluate: (expression) => (expression === settleExpression() ? { settled: true, waitedMs: 300 } : expression === elementTextExpression("e2") ? { ref: "e2" } : undefined),
+	});
+	await manager.sync({ token: TOKEN, sessions: [A] });
+	const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
+	const handlers = connections.get(A.id)!.handlers;
+	const result = await handlers.snapshot({ tabId, full: true });
+	assert.equal(result.unsettled, undefined);
+	await handlers.snapshot({ tabId, ref: "e2" });
+	assert.deepEqual(expressions, [settleExpression(), snapshotExpression({ full: true }), pageRiskExpression(), elementTextExpression("e2"), pageRiskExpression()]);
+});
+
+test("snapshot flags a page that was still loading or changing when it was read", async () => {
+	const page = { url: "https://a.test/", title: "A", viewport: { width: 1, height: 1, scrollY: 0 }, elements: [], omitted: 0, iframes: 0, text: "" };
+	for (const [settle, unsettled] of [[{ settled: false, waitedMs: 3000 }, true], [undefined, true]] as const) {
+		const { connections, manager } = setup({}, {}, undefined, {
+			evaluate: (expression) => {
+				if (expression === settleExpression()) {
+					if (settle) return settle;
+					throw new Error("Execution context was destroyed.");
+				}
+				return expression === pageRiskExpression() ? undefined : page;
+			},
+		});
+		await manager.sync({ token: TOKEN, sessions: [A] });
+		const { tabId } = await manager.get(A.id)!.group.openTab("https://a.test/");
+		const result = await connections.get(A.id)!.handlers.snapshot({ tabId });
+		assert.equal(result.unsettled, unsettled, JSON.stringify(settle));
+		assert.equal(result.text, "");
+	}
 });
 
 test("snapshot with ref reads that element's text, and a stale ref fails with the exact error", async () => {
