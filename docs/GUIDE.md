@@ -346,6 +346,15 @@ Nothing asks for approval, payments and deletions included. File uploads are the
 - the session only touches tabs in its own group;
 - STOP, on the page and in the popup, works as always.
 
+### Page changes that cannot be paused
+
+Opening a page is paused while it waits for your answer. A few page changes happen without a page load the extension can pause:
+
+| Change | What happens |
+|--------|--------------|
+| In-page changes: a single-page app switching views, or a page rewriting its own address | They stay on the same site, so the answer that let the step through covers them. Nothing more is asked, in any mode; the agent is told the new address. |
+| A page restored from the back-forward cache, or one Chrome had prerendered | Checked right after it shows, as opening that page: Never ask and a saved allow keep it; otherwise you get a prompt ("keep \<address\> open in tab \<id\>"). **Deny**, a saved deny or no answer takes the tab back to the page before, and the step fails. |
+
 ### Uploading files
 
 The agent can attach files from your computer to a page, for example a document in a WhatsApp chat through Attach → Document. Chrome's file dialog never opens: the files go straight into the page's file field.

@@ -19,6 +19,8 @@ function setup(
 		newTabWaitMs?: number;
 		lateGroupMs?: number;
 		incognito?: (tabId: number) => boolean | Promise<boolean>;
+		/** The main frame's address when the action window begins. */
+		frameUrl?: string;
 	} = {},
 ) {
 	const incognitoAsked: number[] = [];
@@ -35,7 +37,7 @@ function setup(
 		async send(tabId: number, method: string, params: any = {}) {
 			sent.push({ tabId, method, params });
 			if (failing.delete(method)) throw new Error(`${method} failed`);
-			if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "MAIN", url: "https://example.com/" } } };
+			if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "MAIN", url: options.frameUrl ?? "https://example.com/" } } };
 			return {};
 		},
 		on(method: string, listener: Listener) {
@@ -71,10 +73,11 @@ function setup(
 		return Promise.all([...(listeners.get("Fetch.requestPaused") ?? [])].map((listener) => listener(TAB, params))).then(() => params.requestId);
 	};
 	const fetchCalls = () => sent.filter((entry) => entry.method.startsWith("Fetch.")).map((entry) => [entry.method, entry.params]);
+	const navigations = () => sent.filter((entry) => entry.method === "Page.navigate").map((entry) => entry.params.url);
 	const fire = (method: string, params: unknown) => {
 		for (const listener of listeners.get(method) ?? []) listener(TAB, params);
 	};
-	return { guard, sent, asked, waiting, pause, fire, fetchCalls, saved, rules, incognitoAsked, failNext: (method: string) => failing.add(method), detach: () => (attached = false) };
+	return { guard, sent, asked, waiting, pause, fire, fetchCalls, navigations, saved, rules, incognitoAsked, failNext: (method: string) => failing.add(method), detach: () => (attached = false) };
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -528,7 +531,7 @@ test("a failed begin leaves no state: the next action turns interception on agai
 	}
 });
 
-// F2: service workers are bypassed during the window; navigations that skip Fetch are reported.
+// F2: service workers are bypassed during the window; page changes that skip Fetch are decided afterwards (#21).
 
 test("service workers are bypassed only during the action window", async () => {
 	const { guard, sent } = setup();
@@ -540,31 +543,146 @@ test("service workers are bypassed only during the action window", async () => {
 	assert.deepEqual(network().slice(2), [["Network.setBypassServiceWorker", { bypass: false }], ["Network.disable", {}]]);
 });
 
-test("a main-frame change that did not pass the guard is reported once", async () => {
-	const { guard, fire } = setup();
+const CACHED = "https://other.test/cached";
+const KEEP_TITLE = `keep ${CACHED} open in tab ${TAB}`;
+const keepDetail = (back: string) =>
+	`After Gentle Shell's last action, tab ${TAB} already changed to this page without loading it from the network (back-forward cache or prerendered page), so it could not be paused. If you deny, the tab goes back to ${back}.`;
+const restore = (url: string) => ({ frame: { id: "MAIN", url }, type: "BackForwardCacheRestore" });
+
+test("S1, S2: same-document URL changes (approved or not) ask nothing, refuse nothing and never move the tab", async () => {
+	for (const level of ["always", "remember"]) {
+		const { guard, fire, asked, navigations } = setup({ level, approve: () => false, rules: { "example.com": { navigate: "deny" } } });
+		await guard.begin(TAB, { allowedUrl: "https://example.com/approved" });
+		// S1: back or forward to an approved pushState entry.
+		fire("Page.navigatedWithinDocument", { frameId: "MAIN", url: "https://example.com/approved" });
+		// S2: an in-page route and a replaceState that adds a query.
+		fire("Page.navigatedWithinDocument", { frameId: "MAIN", url: "https://example.com/updates" });
+		fire("Page.navigatedWithinDocument", { frameId: "MAIN", url: "https://example.com/updates?id=725943027795860" });
+		await tick();
+		assert.deepEqual(await guard.drain(TAB), [], level);
+		assert.deepEqual(asked, [], level);
+		assert.deepEqual(navigations(), [], level);
+		guard.end(TAB);
+	}
+});
+
+test("S3: a cross-document change the guard never paused is allowed without asking in never mode and with a saved allow", async () => {
+	for (const options of [{ level: "never" }, { level: "remember", rules: { "other.test": { navigate: "allow" } } }]) {
+		const { guard, fire, asked, navigations } = setup({ ...options, approve: () => false });
+		await guard.begin(TAB);
+		fire("Page.frameNavigated", restore(CACHED));
+		fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://other.test/from-worker" }, type: "Navigation" });
+		assert.deepEqual(await guard.drain(TAB), [], options.level);
+		assert.deepEqual(asked, [], options.level);
+		assert.deepEqual(navigations(), [], options.level);
+		guard.end(TAB);
+	}
+});
+
+test("S3: always asks for a back-forward cache restore with the normal prompt; allowed, the tab stays", async () => {
+	const { guard, fire, asked, waiting, navigations } = setup();
 	await guard.begin(TAB);
-	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://example.com/cached" }, type: "BackForwardCacheRestore" });
-	assert.deepEqual(guard.unguarded(TAB), { url: "https://example.com/cached" });
-	assert.equal(guard.unguarded(TAB), undefined);
-	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://example.com/from-worker" }, type: "Navigation" });
-	assert.deepEqual(guard.unguarded(TAB), { url: "https://example.com/from-worker" });
-	fire("Page.navigatedWithinDocument", { frameId: "MAIN", url: "https://example.com/route" });
-	assert.deepEqual(guard.unguarded(TAB), { url: "https://example.com/route" });
+	fire("Page.frameNavigated", restore(CACHED));
+	assert.deepEqual(await guard.drain(TAB), []);
+	assert.equal(asked.length, 1);
+	assert.deepEqual(asked[0], {
+		tabId: TAB,
+		request: { kind: "navigate", title: KEEP_TITLE, detail: keepDetail("https://example.com/"), url: CACHED, reason: "Always ask mode asks before every step", level: "always" },
+	});
+	assert.deepEqual(waiting, [TAB]);
+	assert.deepEqual(navigations(), []);
+	// Decided once: the same page again in this action does not ask again.
+	fire("Page.frameNavigated", restore(CACHED));
+	await guard.drain(TAB);
+	assert.equal(asked.length, 1);
 	guard.end(TAB);
 });
 
-test("guarded loads, hash jumps, sub-frames, error pages and changes outside a window are not reported", async () => {
-	const { guard, fire, pause } = setup();
-	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://example.com/user" }, type: "Navigation" });
+test("S3: remember asks for an unpaused change to a site with no saved decision, offering to save it", async () => {
+	const { guard, fire, asked, saved } = setup({ level: "remember", approve: () => ({ approved: true, remember: "allow" }) });
 	await guard.begin(TAB);
+	fire("Page.frameNavigated", restore(CACHED));
+	await guard.drain(TAB);
+	assert.deepEqual(asked.map(({ request }) => [request.title, request.remember]), [[KEEP_TITLE, { site: "other.test", category: "navigate" }]]);
+	assert.deepEqual(saved, [["other.test", "navigate", "allow"]]);
+	guard.end(TAB);
+});
+
+test("S3: a denied unpaused change sends the tab back with a guarded load and drain fails with the denial", async () => {
+	const { guard, fire, pause, asked, navigations, fetchCalls } = setup({ approve: () => false });
+	await guard.begin(TAB);
+	fire("Page.frameNavigated", restore(CACHED));
+	await tick();
+	assert.deepEqual(navigations(), ["https://example.com/"]);
+	// The load back is let through without asking again.
+	const back = await pause("https://example.com/");
+	await assert.rejects(guard.drain(TAB), { message: `The user did not approve: keep ${CACHED} open. The tab went back to the previous page.` });
+	assert.equal(asked.length, 1);
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.continueRequest", { requestId: back }]);
+	guard.end(TAB);
+});
+
+test("S3: a saved deny sends the tab back without asking; no answer counts as a denial", async () => {
+	const deny = setup({ level: "remember", rules: { "other.test": { navigate: "deny" } } });
+	await deny.guard.begin(TAB);
+	deny.fire("Page.frameNavigated", restore(CACHED));
+	await assert.rejects(deny.guard.drain(TAB), { message: `The user did not approve: keep ${CACHED} open (saved rule: deny navigate on other.test). The tab went back to the previous page.` });
+	assert.deepEqual(deny.asked, []);
+	assert.deepEqual(deny.navigations(), ["https://example.com/"]);
+	deny.guard.end(TAB);
+
+	const silent = setup({
+		approve: () => {
+			throw new Error("Timed out waiting for approve");
+		},
+	});
+	await silent.guard.begin(TAB);
+	silent.fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://other.test/from-worker" }, type: "Navigation" });
+	await assert.rejects(silent.guard.drain(TAB), { message: "The user did not approve: keep https://other.test/from-worker open. The tab went back to the previous page." });
+	assert.deepEqual(silent.navigations(), ["https://example.com/"]);
+	silent.guard.end(TAB);
+});
+
+test("S3: with no web page before, a denied change sends the tab to about:blank", async () => {
+	const { guard, fire, asked, navigations } = setup({ frameUrl: "about:blank", approve: () => false });
+	await guard.begin(TAB);
+	fire("Page.frameNavigated", restore(CACHED));
+	await assert.rejects(guard.drain(TAB), NOT_APPROVED);
+	assert.equal(asked[0].request.detail, keepDetail("about:blank"));
+	assert.deepEqual(navigations(), ["about:blank"]);
+	guard.end(TAB);
+});
+
+test("S3: STOP while asking about an unpaused change sends nothing more to the tab", async () => {
+	let answer: (value: boolean) => void = () => {};
+	const { guard, fire, navigations } = setup({ approve: () => new Promise((resolve) => (answer = resolve)) });
+	await guard.begin(TAB);
+	fire("Page.frameNavigated", restore(CACHED));
+	await tick();
+	await guard.stop();
+	answer(false);
+	await tick();
+	assert.deepEqual(navigations(), []);
+});
+
+test("guarded loads, redirects, approved addresses, hash jumps, sub-frames, error pages and changes outside a window are not checked again", async () => {
+	const { guard, fire, pause, asked, navigations } = setup({ approve: (request: any) => request.url === "https://example.com/next" });
+	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://example.com/user" }, type: "Navigation" });
+	await guard.begin(TAB, { allowedUrl: "https://example.org/approved" });
 	await pause("https://example.com/next");
+	await pause("https://example.com/landing", { redirectedRequestId: "r1" });
 	await guard.drain(TAB);
 	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://example.com/next" }, type: "Navigation" });
-	fire("Page.navigatedWithinDocument", { frameId: "MAIN", url: "https://example.com/next#section" });
+	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://example.com/landing" }, type: "Navigation" });
+	// navigate back or forward to an approved entry restored from the back-forward cache.
+	fire("Page.frameNavigated", restore("https://example.org/approved"));
+	fire("Page.navigatedWithinDocument", { frameId: "MAIN", url: "https://example.org/approved#section" });
 	fire("Page.frameNavigated", { frame: { id: "CHILD", parentId: "MAIN", url: "https://ads.test/" }, type: "Navigation" });
 	fire("Page.navigatedWithinDocument", { frameId: "CHILD", url: "https://ads.test/route" });
 	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "chrome-error://chromewebdata/", unreachableUrl: "https://blocked.test/" }, type: "Navigation" });
-	assert.equal(guard.unguarded(TAB), undefined);
+	assert.deepEqual(await guard.drain(TAB), []);
+	assert.deepEqual(asked.map(({ request }) => request.url), ["https://example.com/next"]);
+	assert.deepEqual(navigations(), []);
 	guard.end(TAB);
 });
 
@@ -758,4 +876,28 @@ test("a tab whose kind cannot be read counts as incognito; a normal tab still of
 	await normal.guard.drain(TAB);
 	assert.deepEqual(normal.asked[0].request.remember, { site: "example.com", category: "navigate" });
 	normal.guard.end(TAB);
+});
+
+test("S3: two denied unpaused changes send the tab back to the page before both, never to a denied one", async () => {
+	const { guard, fire, pause, navigations, fetchCalls } = setup({ level: "remember", rules: { "b.test": { navigate: "deny" }, "c.test": { navigate: "deny" } } });
+	await guard.begin(TAB);
+	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://b.test/" }, type: "BackForwardCacheRestore" });
+	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://c.test/" }, type: "BackForwardCacheRestore" });
+	await tick();
+	assert.ok(!navigations().includes("https://b.test/"), String(navigations()));
+	const id = await pause("https://b.test/");
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.failRequest", { requestId: id, errorReason: "BlockedByClient" }]);
+	assert.deepEqual(navigations(), ["https://example.com/", "https://example.com/"]);
+	await assert.rejects(guard.drain(TAB), /^Error: The user did not approve: /);
+	guard.end(TAB);
+});
+
+test("S3: in incognito the keep prompt offers no saved decision", async () => {
+	const { guard, fire, asked } = setup({ level: "remember", incognito: () => true });
+	await guard.begin(TAB);
+	fire("Page.frameNavigated", { frame: { id: "MAIN", url: CACHED }, type: "BackForwardCacheRestore" });
+	await guard.drain(TAB);
+	assert.equal(asked.length, 1);
+	assert.equal(asked[0].request.remember, undefined);
+	guard.end(TAB);
 });

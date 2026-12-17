@@ -86,8 +86,6 @@ interface ActionResult {
 	urlChanged?: boolean;
 	/** Tabs the action opened; `added` is false when the user did not approve them and they were closed. */
 	newTabs?: { tabId: number; url: string; added: boolean }[];
-	/** The page changed without a document load the guard could pause (in-page or back-forward cache). */
-	unguardedNavigation?: { url: string };
 	/** Set when the action loaded a page that looks sensitive. */
 	risk?: Risk;
 	/** type only: the focused field's value changed. */
@@ -201,11 +199,6 @@ function riskLines(result: { risk?: Risk }): string[] {
 	return result.risk?.risky ? [`Risk: this page looks sensitive (${result.risk.reason}); be careful with what you do here.`] : [];
 }
 
-function unguardedLine(result: { unguardedNavigation?: { url: string } }): string[] {
-	const url = result.unguardedNavigation?.url;
-	return url ? [`The page changed to ${url} without passing the approval check (in-page or cached navigation).`] : [];
-}
-
 /** What a browser_act step did, in one line. */
 function doneLine(params: ActParams, result: ActionResult): string {
 	const tab = `tab ${params.tabId}`;
@@ -244,7 +237,6 @@ function actText(params: ActParams, result: ActionResult, loaded: boolean): stri
 	if (result.verified === true) lines.push("The field's value changed.");
 	if (typeof result.unverified === "string") lines.push(`Not verified (${result.unverified}): check the field with browser_snapshot.`);
 	if (loaded || result.urlChanged) lines.push(pageLine(result), ...riskLines(result), SNAPSHOT_AGAIN);
-	lines.push(...unguardedLine(result));
 	for (const tab of result.newTabs ?? []) {
 		lines.push(`Opened tab ${tab.tabId} ${tab.url} (${tab.added ? "added to the Gentle Shell group" : "closed: the user did not approve it"}).`);
 	}

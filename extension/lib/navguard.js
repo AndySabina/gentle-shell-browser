@@ -2,9 +2,11 @@
 // mode allows them (policy.js decideStep, category "navigate"). Fetch interception is on only while an action runs on a tab
 // (and a short grace period after it), so the user's own navigations are
 // never paused. Only main-frame documents are checked; sub-frames continue.
-// Service workers are bypassed meanwhile so their navigations reach Fetch;
-// main-frame changes that still skip it (in-page routes, back-forward cache)
-// are reported. A tab opened by the action (target=_blank, window.open,
+// Service workers are bypassed meanwhile so their navigations reach Fetch.
+// Same-document changes (pushState, in-page routes) never leave the site, so
+// the verdict for the step that caused them already holds. A new main-frame
+// document that still skipped Fetch (back-forward cache, prerender) gets the
+// same decision afterwards; denied, the tab is sent back. A tab opened by the action (target=_blank, window.open,
 // middle click) is kept out of the group until the same decision admits it,
 // otherwise closed; one a group tab opens later is just taken out. With one
 // group per session, `opened` looks up the opener's group. In an incognito
@@ -36,7 +38,7 @@ const LATE_GROUP_MS = 2000;
  * @typedef {{
  *   depth: number, mainFrame: string | undefined, url: string, act: Act, timer: ReturnType<typeof setTimeout> | undefined,
  *   queue: Promise<unknown>, pending: Set<Promise<unknown>>, loads: Promise<unknown>[], newTabs: NewTab[],
- *   unguarded: {url: string} | undefined, stopped: boolean, abort: () => void, aborted: Promise<false>,
+ *   allowed: string, stopped: boolean, abort: () => void, aborted: Promise<false>,
  * }} Window
  * @typedef {{
  *   hold: (tabId: number) => Promise<void>,
@@ -125,7 +127,7 @@ export class NavGuard {
 			const aborted = new Promise((resolve) => (abort = () => resolve(false)));
 			state = {
 				depth: 0, mainFrame: undefined, url: "", act: newAct(), timer: undefined, queue: Promise.resolve(), pending: new Set(), loads: [], newTabs: [],
-				unguarded: undefined, stopped: false, abort, aborted,
+				allowed: "", stopped: false, abort, aborted,
 			};
 			this.windows.set(tabId, state);
 		}
@@ -135,6 +137,8 @@ export class NavGuard {
 				const { frameTree } = await this.cdp.send(tabId, "Page.getFrameTree");
 				state.mainFrame = frameTree.frame.id;
 				state.url = withoutHash(String(frameTree.frame.url ?? ""));
+				// The page the action starts on: where a denied change sends the tab back.
+				state.allowed = state.url;
 				await this.cdp.send(tabId, "Page.enable");
 				await this.cdp.send(tabId, "Network.enable");
 				await this.cdp.send(tabId, "Network.setBypassServiceWorker", { bypass: true });
@@ -148,7 +152,6 @@ export class NavGuard {
 				throw error;
 			}
 			state.act = newAct();
-			state.unguarded = undefined;
 		}
 		state.depth++;
 		if (options.allowedUrl) state.act.urls.add(withoutHash(options.allowedUrl));
@@ -180,20 +183,12 @@ export class NavGuard {
 	}
 
 	/**
-	 * A main-frame change in an action window that no paused load let
-	 * through, taken once: in-page routes and back-forward cache restores
-	 * never reach Fetch.
-	 * @param {number} tabId
-	 * @returns {{url: string} | undefined}
-	 */
-	unguarded(tabId) {
-		const state = this.windows.get(tabId);
-		const found = state?.unguarded;
-		if (state) state.unguarded = undefined;
-		return found;
-	}
-
-	/**
+	 * A main-frame URL change in an action window. A same-document change
+	 * (pushState, replaceState, an in-page route, a hash jump) can only change
+	 * the path, query and fragment, never the site, so the mode and saved rule
+	 * that let the step through still hold: it is not checked. A new document
+	 * that no paused load let through (a back-forward cache restore, an
+	 * activated prerender) is decided now, like a paused load.
 	 * @param {number} tabId
 	 * @param {unknown} frameId
 	 * @param {string} url
@@ -203,12 +198,77 @@ export class NavGuard {
 		const state = this.windows.get(tabId);
 		if (!state || frameId !== state.mainFrame || !isWeb(url)) return;
 		const page = withoutHash(url);
-		const previous = state.url;
 		state.url = page;
-		// A hash jump stays on the same page.
-		if (sameDocument && page === previous) return;
-		if (!sameDocument && (state.act.urls.has(page) || state.act.passed.has(page))) return;
-		state.unguarded = { url };
+		const act = state.act;
+		if (sameDocument || act.urls.has(page) || act.passed.has(page)) {
+			if (!sameDocument) state.allowed = page;
+			return;
+		}
+		const decision = state.queue.then(() => this.decideChanged(tabId, state, act, url));
+		state.queue = decision;
+		state.pending.add(decision);
+		decision.finally(() => state.pending.delete(decision)).catch(() => {});
+	}
+
+	/**
+	 * Decides, after the fact, a new document the tab already shows: the same
+	 * navigate decision as a paused load. Denied (by the user, a saved rule or
+	 * no answer), the tab goes back to the last page that was allowed (never to
+ * an earlier change still undecided or denied) and drain reports the denial.
+	 * After STOP nothing more is sent to the tab.
+	 * @param {number} tabId
+	 * @param {Window} state
+	 * @param {Act} act
+	 * @param {string} url
+	 */
+	async decideChanged(tabId, state, act, url) {
+		// Decided in order: earlier changes are settled, so `allowed` is final here.
+		const back = isWeb(state.allowed) ? state.allowed : "about:blank";
+		let allow = false;
+		try {
+			const settings = await this.settings();
+			const { verdict, mode, site } = this.verdict(settings, url, stepCategory({ kind: "navigate", pageUrl: url, riskyDomains: settings.riskyDomains }).reason);
+			if (!verdict.ask && !verdict.allow) act.denied = new Error(`${NOT_APPROVED} keep ${url} open (${verdict.reason}). The tab went back to the previous page.`);
+			else if (!verdict.ask) allow = true;
+			else if (!state.stopped) {
+				this.waiting?.(tabId);
+				/** @type {ApprovalRequest} */
+				const request = {
+					kind: "navigate",
+					title: `keep ${url} open in tab ${tabId}`,
+					detail: `After Gentle Shell's last action, tab ${tabId} already changed to this page without loading it from the network (back-forward cache or prerendered page), so it could not be paused. If you deny, the tab goes back to ${back}.`,
+					url,
+					reason: verdict.reason,
+					level: mode,
+					...(await this.offer(mode, site, tabId)),
+				};
+				allow = (await Promise.race([this.ask(request, tabId), state.aborted])) && !state.stopped;
+				if (!allow) act.denied = new Error(`${NOT_APPROVED} keep ${url} open. The tab went back to the previous page.`);
+			}
+		} catch {
+			allow = false;
+			act.denied ??= new Error(`${NOT_APPROVED} keep ${url} open. The tab went back to the previous page.`);
+		}
+		if (allow) {
+			act.passed.add(withoutHash(url));
+			state.allowed = withoutHash(url);
+		}
+		else if (!state.stopped) this.sendBack(tabId, state, act, back);
+	}
+
+	/**
+	 * Loads `url` in the tab under the guard, already allowed. Not awaited in
+	 * the decision queue: the load pauses and is decided behind it; drain waits for it.
+	 * @param {number} tabId
+	 * @param {Window} state
+	 * @param {Act} act
+	 * @param {string} url
+	 */
+	sendBack(tabId, state, act, url) {
+		if (isWeb(url)) act.urls.add(withoutHash(url));
+		const loaded = this.cdp.waitForEvent(tabId, ["Page.loadEventFired"], LOAD_TIMEOUT_MS);
+		const sent = this.cdp.send(tabId, "Page.navigate", { url }).catch(() => {});
+		state.loads.push(Promise.all([sent, loaded]));
 	}
 
 	/**

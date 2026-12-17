@@ -61,14 +61,13 @@ const oneFile = (what, count) => `${what} takes one file, but ${count} were give
  *   one action; `tabs` are the tabs it touched
  * @typedef {import("./navguard.js").NewTab} NewTab
  * @typedef {import("./policy.js").Verdict} Verdict
- * @typedef {{url: string, title: string, urlChanged: boolean, newTabs?: NewTab[], unguardedNavigation?: {url: string}, risk?: Verdict}} ActionResult
+ * @typedef {{url: string, title: string, urlChanged: boolean, newTabs?: NewTab[], risk?: Verdict}} ActionResult
  *   `risk` is set when the action loaded a page that looks risky
  * @typedef {{
  *   begin: (tabId: number, options?: {allowedUrl?: string}) => Promise<void>,
  *   end: (tabId: number) => void,
  *   drain: (tabId: number) => Promise<NewTab[] | void>,
  *   stop: () => Promise<void>,
- *   unguarded: (tabId: number) => {url: string} | undefined,
  * }} ActionsGuard the navigation guard (navguard.js)
  * @typedef {import("./navguard.js").ApprovalRequest} ApprovalRequest
  * @typedef {import("./navguard.js").Settings} Settings
@@ -254,9 +253,6 @@ function shortUrl(url) {
 		return url;
 	}
 }
-
-/** @param {string} url */
-const unguardedLabel = (url) => `Page changed without approval → ${shortUrl(url)}`;
 
 /**
  * @param {{x: number, y: number, name: string, left: number, top: number, width: number, height: number}} found what resolveRef returned
@@ -638,13 +634,12 @@ export class Actions {
 				throw new Error(`Could not open ${allowedUrl}: ${response.errorText}`);
 			}
 			await this.step(run, loaded);
+			// Throws when the user denied a load, or a page change the guard could not pause.
 			const newTabs = await this.step(run, this.guard.drain(tabId));
-			const unguarded = this.guard.unguarded(tabId);
 			const { url: now, title } = await this.info(run, tabId);
 			// Never pauses: a risky page makes the next action on it ask.
 			const risk = await this.pageRisk(run, tabId, now);
-			if (unguarded) await this.step(run, this.overlay.move(tabId, null, null, unguardedLabel(unguarded.url)).catch(() => {}));
-			return { url: now, title, ...(newTabs?.length ? { newTabs } : {}), ...(unguarded ? { unguardedNavigation: unguarded } : {}), ...(risk.risky ? { risk } : {}) };
+			return { url: now, title, ...(newTabs?.length ? { newTabs } : {}), ...(risk.risky ? { risk } : {}) };
 		});
 	}
 
@@ -980,8 +975,9 @@ export class Actions {
 	}
 
 	/**
-	 * Lets the page react, then reports where it is. SPA route changes cannot
-	 * be paused, so a changed URL is at least shown to the user.
+	 * Lets the page react, then reports where it is. In-page route changes
+	 * cannot be paused and stay on the site, so a changed URL is shown to the
+	 * user; a new document the guard could not pause was decided in drain.
 	 * @param {Run} run
 	 * @param {number} tabId
 	 * @param {{url: string}} before
@@ -989,15 +985,14 @@ export class Actions {
 	 */
 	async settle(run, tabId, before) {
 		await this.step(run, this.sleep(SETTLE_MS));
-		// Waits for loads and new tabs the guard holds for approval; throws if the user denied a load.
+		// Waits for loads, page changes and new tabs the guard holds for approval;
+		// throws if the user denied one (a denied page change already sent the tab back).
 		const newTabs = await this.step(run, this.guard.drain(tabId));
-		const unguarded = this.guard.unguarded(tabId);
 		const { url, title } = await this.info(run, tabId);
 		const urlChanged = url !== before.url;
 		// A new page never pauses here: if it looks risky, the next action on it asks.
 		const risk = urlChanged ? await this.pageRisk(run, tabId, url) : undefined;
-		const label = unguarded ? unguardedLabel(unguarded.url) : urlChanged ? `URL changed → ${shortUrl(url)}` : undefined;
-		if (label) await this.step(run, this.overlay.move(tabId, null, null, label).catch(() => {}));
-		return { url, title, urlChanged, ...(newTabs?.length ? { newTabs } : {}), ...(unguarded ? { unguardedNavigation: unguarded } : {}), ...(risk?.risky ? { risk } : {}) };
+		if (urlChanged) await this.step(run, this.overlay.move(tabId, null, null, `URL changed → ${shortUrl(url)}`).catch(() => {}));
+		return { url, title, urlChanged, ...(newTabs?.length ? { newTabs } : {}), ...(risk?.risky ? { risk } : {}) };
 	}
 }
