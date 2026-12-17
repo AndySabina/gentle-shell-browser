@@ -30,15 +30,8 @@ export const EXTENSION_ID = "gcbchempcjebjgkmonbaheclgfnklgkp";
 /** The WSL launcher's reply when its distribution is not running: it answers instead of starting it. */
 export const WSL_STOPPED = "wsl-stopped";
 
-/**
- * The PowerShell command, base64 UTF-16LE as -EncodedCommand takes it, that writes
- * the wsl-stopped reply as one native message: no quoting for cmd to break.
- */
-function wslStoppedCommand(): string {
-	const bytes = [...encodeMessage({ error: WSL_STOPPED })].join(",");
-	const script = `$ProgressPreference='SilentlyContinue';$o=[Console]::OpenStandardOutput();$b=[byte[]](${bytes});$o.Write($b,0,$b.Length);$o.Flush()`;
-	return Buffer.from(script, "utf16le").toString("base64");
-}
+/** The file next to the WSL launcher holding the wsl-stopped reply as one native message, printed with `type`. */
+export const WSL_STOPPED_FILE = "wsl-stopped.msg";
 
 /** A native message: 4-byte little-endian length, then UTF-8 JSON. */
 export function encodeMessage(message: unknown): Buffer {
@@ -116,10 +109,14 @@ function checkBatchPaths(paths: string[], configDir: string): void {
 	if (configDir.endsWith("\\")) throw new Error(`Unsafe path for the native host: ${configDir}`);
 }
 
-/** The host manifest Chrome reads from the registry path, and the .bat it points at. */
+/**
+ * The host manifest Chrome reads from the registry path, the .bat it points at and,
+ * with a distro, the reply the .bat prints from WSL_STOPPED_FILE next to it.
+ */
 export function nativeHostFiles(options: { nodePath: string; hostScript: string; extensionId: string; hostDirWindows: string; distro: string; configDir: string }): {
 	manifest: HostManifest;
 	bat: string;
+	stoppedReply?: Buffer;
 } {
 	// wsl.exe keeps quotes as part of the -d value, so the name goes unquoted.
 	if (options.distro && !/^[A-Za-z0-9._-]+$/.test(options.distro)) throw new Error(`Invalid WSL distribution name: ${options.distro}`);
@@ -136,8 +133,9 @@ export function nativeHostFiles(options: { nodePath: string; hostScript: string;
 	// --list only reads the state; WSL_UTF8 makes it print UTF-8 for findstr. A wsl.exe that
 	// ignores WSL_UTF8 prints UTF-16, so the full list does not match either: then the check
 	// cannot tell, and the helper runs as before rather than report a running WSL as stopped.
-	// The checks and PowerShell read nul: the native message on stdin belongs to the helper.
-	// When PowerShell cannot run (blocked by policy or missing), the helper runs as before.
+	// The checks read nul: the native message on stdin belongs to the helper.
+	// The reply is a prebuilt file printed as it is (type keeps its bytes, NULs included). If the
+	// file is missing the launcher answers nothing rather than start WSL; reinstalling restores it.
 	const find = `%SystemRoot%\\System32\\findstr.exe /i /l /x /c:"${options.distro}" >nul`;
 	const lines = [
 		"@echo off",
@@ -150,9 +148,9 @@ export function nativeHostFiles(options: { nodePath: string; hostScript: string;
 		// Keep the helper's exit code, as the one-line launcher did.
 		"exit /b %ERRORLEVEL%",
 		":stopped",
-		`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${wslStoppedCommand()} <nul 2>nul || goto run`,
+		`type "%~dp0${WSL_STOPPED_FILE}" 2>nul`,
 	];
-	return { manifest, bat: `${lines.join("\r\n")}\r\n` };
+	return { manifest, bat: `${lines.join("\r\n")}\r\n`, stoppedReply: encodeMessage({ error: WSL_STOPPED }) };
 }
 
 /** For native Windows Chrome: the manifest and a .bat in `hostDir` that runs node.exe directly. */

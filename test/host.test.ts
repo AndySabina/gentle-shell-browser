@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { after, test } from "node:test";
 import { parseDiscovery, WSL_STOPPED as EXTENSION_WSL_STOPPED } from "../extension/lib/sessions.js";
-import { encodeMessage, extensionIdFromKey, handleRequest, hostConfigDir, MessageReader, nativeHostFiles, posixHostFiles, WSL_STOPPED, windowsHostFiles } from "../src/host.ts";
+import { encodeMessage, extensionIdFromKey, handleRequest, hostConfigDir, MessageReader, nativeHostFiles, posixHostFiles, WSL_STOPPED, WSL_STOPPED_FILE, windowsHostFiles } from "../src/host.ts";
 import { newSessionId, writeSessionRecord } from "../src/sessions.ts";
 import { loadOrCreateToken } from "../src/token.ts";
 
@@ -88,22 +88,15 @@ test("any other request is unknown", () => {
 	assert.deepEqual(handleRequest(null, dir), { error: "unknown request" });
 });
 
-/** The base64 PowerShell command the WSL launcher runs when its distribution is not running. */
-function encodedCommand(bat: string): string {
-	const match = / -EncodedCommand ([A-Za-z0-9+/=]+) <nul 2>nul \|\| goto run\r\n$/.exec(bat);
-	assert.ok(match, "the launcher ends with the encoded reply command");
-	return match[1];
-}
-
 test("the WSL launcher answers wsl-stopped instead of starting a stopped distribution", () => {
-	const bat = nativeHostFiles({
+	const { bat, stoppedReply } = nativeHostFiles({
 		nodePath: "/usr/bin/node",
 		hostScript: "/home/me/chrome/src/host.ts",
 		extensionId: "abcdefghijklmnopabcdefghijklmnop",
 		hostDirWindows: "C:\\Users\\me\\gentle-shell-chrome-host",
 		distro: "Ubuntu-24.04",
 		configDir: "/home/me/.config/gentle-chrome",
-	}).bat;
+	});
 	// wsl.exe --list --running only reads the state; the distribution starts only on the running branch.
 	const lines = bat.split("\r\n");
 	assert.equal(lines.filter((line) => line.includes("wsl.exe -d ")).length, 1);
@@ -118,16 +111,16 @@ test("the WSL launcher answers wsl-stopped instead of starting a stopped distrib
 	assert.ok(at('%SystemRoot%\\System32\\wsl.exe --list --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto run') < at(":run"));
 	assert.equal(at(":run"), runLine - 1);
 	assert.ok(at('%SystemRoot%\\System32\\wsl.exe --list --running --quiet <nul | %SystemRoot%\\System32\\findstr.exe /i /l /x /c:"Ubuntu-24.04" >nul || goto stopped') < runLine);
-	// When PowerShell cannot run (blocked by policy or missing), the helper runs as before rather than report nothing.
-	const stopped = lines[at(":stopped") + 1];
-	assert.match(stopped, /^%SystemRoot%\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe -NoProfile -NonInteractive -InputFormat None -EncodedCommand [A-Za-z0-9+/=]+ <nul 2>nul \|\| goto run$/);
-	// PowerShell -EncodedCommand is base64 of UTF-16LE; the script writes one native message to stdout.
-	const script = Buffer.from(encodedCommand(bat), "base64").toString("utf16le");
-	const bytes = /\[byte\[\]\]\(([\d,]+)\)/.exec(script);
-	assert.ok(bytes, script);
-	assert.match(script, /^\$ProgressPreference='SilentlyContinue';\$o=\[Console\]::OpenStandardOutput\(\);\$b=\[byte\[\]\]\([\d,]+\);\$o\.Write\(\$b,0,\$b\.Length\);\$o\.Flush\(\)$/);
-	const messages = new MessageReader().push(Buffer.from(bytes[1].split(",").map(Number)));
-	assert.deepEqual(messages, [{ error: "wsl-stopped" }]);
+	// A stopped distribution gets the prebuilt reply file installed next to the launcher, printed as it is.
+	// Without that file the launcher answers nothing: it never falls back to starting WSL.
+	assert.equal(WSL_STOPPED_FILE, "wsl-stopped.msg");
+	assert.deepEqual(lines.slice(at(":stopped")), [":stopped", 'type "%~dp0wsl-stopped.msg" 2>nul', ""]);
+	assert.equal(bat.includes("goto run\r\n:stopped") || /powershell/i.test(bat), false, bat);
+	// The file holds exactly one native message: the 4-byte length, then the JSON.
+	assert.ok(stoppedReply);
+	assert.equal(stoppedReply.length, 27);
+	assert.deepEqual(stoppedReply, encodeMessage({ error: "wsl-stopped" }));
+	assert.deepEqual(new MessageReader().push(stoppedReply), [{ error: "wsl-stopped" }]);
 	assert.equal(WSL_STOPPED, "wsl-stopped");
 	assert.equal(EXTENSION_WSL_STOPPED, WSL_STOPPED);
 });
@@ -173,10 +166,13 @@ test("nativeHostFiles builds the Chrome host manifest and a CRLF batch file with
 			'%SystemRoot%\\System32\\wsl.exe -d Ubuntu -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"',
 			"exit /b %ERRORLEVEL%",
 			":stopped",
-			`%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodedCommand(nativeHostFiles({ ...options, distro: "Ubuntu" }).bat)} <nul 2>nul || goto run`,
+			'type "%~dp0wsl-stopped.msg" 2>nul',
 			"",
 		].join("\r\n"),
+		stoppedReply: encodeMessage({ error: "wsl-stopped" }),
 	});
+	// Without a distro there is nothing to check, so no reply file either.
+	assert.deepEqual(Object.keys(nativeHostFiles({ ...options, distro: "" })).sort(), ["bat", "manifest"]);
 	assert.equal(nativeHostFiles({ ...options, distro: "" }).bat, '@echo off\r\n%SystemRoot%\\System32\\wsl.exe -e "/usr/bin/node" "/home/me/chrome/src/host.ts" --config-dir "/home/me/.local/share/gentle-shell/install/config/gentle-chrome"\r\n');
 	// A folder with spaces stays one quoted argument.
 	assert.match(nativeHostFiles({ ...options, distro: "", configDir: "/home/me/my config" }).bat, / --config-dir "\/home\/me\/my config"\r\n$/);
