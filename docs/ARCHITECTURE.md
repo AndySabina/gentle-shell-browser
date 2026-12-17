@@ -40,7 +40,7 @@ The popup shows how many sessions are connected in its status pill and has an **
 
 ### The HMAC handshake
 
-The token itself never travels over the socket. On every connection both sides exchange random nonces and prove they know the token with an HMAC that also names the session: Gentle Shell proves it first, then the extension. If whatever listens on a session's port cannot prove it (another program took the port), the extension closes that connection, stops retrying it and lists it as `untrusted`; turning the switch Off and On tries again.
+The token itself never travels over the socket. On every connection both sides exchange random nonces and prove they know the token with an HMAC that also names the session: Gentle Shell proves it first, then the extension. If whatever listens on a session's port cannot prove it (another program took the port), the extension closes that connection and lists it as `untrusted`. A session that refuses the extension's proof is listed as `unauthorized`. Both are retried slowly, after 1 minute and then doubling up to every 5 minutes, so one failed handshake never leaves a session without Chrome for good; every attempt proves everything again from scratch. Turning the switch Off and On tries again at once. A handshake that does not finish in 5 seconds (a service worker waking up slowly) is closed with code 4408, not 4401, and retried like any dropped connection.
 
 The bridge accepts a connection only from a `chrome-extension://` Origin that completes the challenge within 5 seconds and sends at most 4 KiB before it does. One extension at a time.
 

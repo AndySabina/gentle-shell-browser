@@ -120,6 +120,30 @@ export function setBrowserToolsActive(pi: Pick<ExtensionAPI, "getActiveTools" | 
 	if (next.length !== current.length) pi.setActiveTools(next);
 }
 
+/** Always active, unlike BROWSER_TOOLS. */
+export const STATUS_TOOL = "browser_status";
+
+export const NOT_CONNECTED_HELP =
+	"The browser_* tools appear only while Chrome is connected to this session. Ask the user to open Chrome and turn the Gentle Shell extension On (click its icon). If its popup lists this session as refused or untrusted, ask them to turn the switch Off and On. If the bridge is not running, ask them to run /browser start in this session.";
+const CONNECTED_HELP = "Chrome is connected: use browser_tabs, browser_snapshot, browser_act and browser_screenshot.";
+
+/**
+ * browser_status: the one browser tool the model always sees, so an agent that
+ * finds no browser_* tool can learn why and what to ask the user, instead of guessing.
+ */
+export function registerStatusTool(pi: Pick<ExtensionAPI, "registerTool">, status: () => { lines: string[]; connected: boolean }): void {
+	pi.registerTool({
+		name: STATUS_TOOL,
+		label: "Browser status",
+		description: "Whether Chrome is connected to this session. The other browser_* tools appear only while it is; call this when the user wants the browser and they are missing.",
+		parameters: Type.Object({}),
+		async execute() {
+			const { lines, connected } = status();
+			return { content: [{ type: "text", text: [...lines, connected ? CONNECTED_HELP : NOT_CONNECTED_HELP].join("\n") }], details: { connected } };
+		},
+	});
+}
+
 const ACTIONS = ["click", "type", "key", "scroll", "navigate", "open", "back", "forward", "reload", "upload", "activate"] as const;
 type Action = (typeof ACTIONS)[number];
 

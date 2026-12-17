@@ -673,3 +673,27 @@ async function waitUntil(condition: () => boolean, timeoutMs = 2000): Promise<vo
 		await new Promise((resolve) => setTimeout(resolve, 5));
 	}
 }
+
+test("chromeConnected is true only while an extension is connected to the running session", async () => {
+	const { ctl, configDir, statuses } = controller();
+	assert.equal(ctl.chromeConnected(), false);
+	try {
+		await ctl.start();
+		assert.equal(ctl.chromeConnected(), false);
+		const token = loadOrCreateToken(configDir);
+		const first = await fakeExtension(ctl.port() as number, token, undefined);
+		await waitUntil(() => statuses.at(-1) === "Chrome: connected");
+		assert.equal(ctl.chromeConnected(), true);
+		first.close();
+		await waitUntil(() => statuses.at(-1) === "Chrome: waiting");
+		assert.equal(ctl.chromeConnected(), false);
+		const second = await fakeExtension(ctl.port() as number, token, undefined);
+		await waitUntil(() => statuses.at(-1) === "Chrome: connected");
+		assert.equal(ctl.chromeConnected(), true);
+		await ctl.stop();
+		assert.equal(ctl.chromeConnected(), false);
+		second.close();
+	} finally {
+		await ctl.stop();
+	}
+});

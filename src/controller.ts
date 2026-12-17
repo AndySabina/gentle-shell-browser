@@ -126,6 +126,11 @@ export class BrowserController {
 		this.deps.setBrowserToolsActive?.(false);
 	}
 
+	/** True while the Chrome extension is connected to this session. */
+	chromeConnected(): boolean {
+		return this.bridge?.connected() !== undefined;
+	}
+
 	status(): string[] {
 		if (!this.bridge) return ["Gentle Chrome: not running. Run /browser start."];
 		const info = this.bridge.connected();

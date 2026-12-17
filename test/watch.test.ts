@@ -3,6 +3,9 @@ import { test } from "node:test";
 import gentleChrome, { USAGE } from "../src/index.ts";
 import { HeldWakes, PendingWakes, refreshWatchStatus, WATCH_USAGE, wakeMessage, watchCommand, watchHandlers } from "../src/watch.ts";
 
+// These tests load the package as a primary session; a Gentle Shell subagent running them would load nothing.
+delete process.env.GENTLE_PI_AGENTS_CHILD;
+
 function fakeController(replies: Record<string, (params: any) => unknown> = {}, running = true) {
 	const calls: { method: string; params: any }[] = [];
 	return {
