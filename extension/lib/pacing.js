@@ -93,10 +93,17 @@ export class SerpPacer {
 	 */
 	delay() {
 		return this.serial(async () => {
-			const { lastSearchAt, pausedUntil } = await this.state();
+			// Unreadable state paces nothing rather than failing the search.
+			const state = await this.state().catch(() => ({ lastSearchAt: 0, pausedUntil: 0 }));
+			const { lastSearchAt } = state;
 			const now = this.now();
-			// Capped at one pause, like the gap below, should the clock move back.
-			if (pausedUntil !== 0 && pausedUntil > now) throw new Error(pausedMessage(Math.max(1, Math.ceil(Math.min(pausedUntil - now, SERP_COOLDOWN_MS) / 60_000))));
+			let { pausedUntil } = state;
+			// A clock moved back would stretch the pause: it restarts at one pause from now.
+			if (pausedUntil !== 0 && pausedUntil - now > SERP_COOLDOWN_MS) {
+				pausedUntil = now + SERP_COOLDOWN_MS;
+				await this.save({ lastSearchAt, pausedUntil }).catch(() => {});
+			}
+			if (pausedUntil !== 0 && pausedUntil > now) throw new Error(pausedMessage(Math.max(1, Math.ceil((pausedUntil - now) / 60_000))));
 			if (lastSearchAt === 0) return 0;
 			const gap = SERP_GAP_MS + Math.floor(this.random() * SERP_JITTER_MS);
 			// A clock moved back would make the wait endless: never more than one gap.

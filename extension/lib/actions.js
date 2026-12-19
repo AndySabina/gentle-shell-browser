@@ -351,8 +351,9 @@ export class Actions {
 			await this.step(run, this.overlay.move(tabId, at.x, at.y, label, at.rect));
 			// Never the typed text: it may be a secret.
 			const into = element?.name ? JSON.stringify(element.name) : "the focused field";
-			await this.check(run, tabId, { kind: "type", element, submit, pageUrl: before.url, agentRisky: params.risky }, `type into ${into}${submit ? " and press Enter" : ""} on ${hostOf(before.url)}`, { ...at, label });
+			// Before asking: a search refused during the pause never prompts the user.
 			if (submit && isGoogleHost(before.url)) await this.pace(run, tabId);
+			await this.check(run, tabId, { kind: "type", element, submit, pageUrl: before.url, agentRisky: params.risky }, `type into ${into}${submit ? " and press Enter" : ""} on ${hostOf(before.url)}`, { ...at, label });
 			return this.guarded(run, tabId, {}, async () => {
 				if (target && ref !== undefined) {
 					const field = await this.aim(run, tabId, ref, target, label);
@@ -395,8 +396,8 @@ export class Actions {
 			const label = `Key · ${key}`;
 			await this.step(run, this.overlay.move(tabId, null, null, label));
 			const where = element?.name ? ` in ${JSON.stringify(element.name)}` : "";
-			await this.check(run, tabId, { kind: "key", key, element, pageUrl: before.url, agentRisky: params.risky }, `press ${key}${where} on ${hostOf(before.url)}`, { x: null, y: null, label });
 			if (key === "Enter" && isGoogleHost(before.url)) await this.pace(run, tabId);
+			await this.check(run, tabId, { kind: "key", key, element, pageUrl: before.url, agentRisky: params.risky }, `press ${key}${where} on ${hostOf(before.url)}`, { x: null, y: null, label });
 			return this.guarded(run, tabId, {}, async () => {
 				await this.keyPress(run, tabId, event);
 				return this.settle(run, tabId, before);
@@ -453,8 +454,8 @@ export class Actions {
 			}
 			const target = String(destination);
 			const title = url ? `open ${url} in tab ${tabId}` : `${action === "reload" ? "reload" : `go ${action} to`} ${target} in tab ${tabId}`;
-			await this.checkNavigation(run, tabId, { kind: "navigate", title, detail: `Navigate tab ${tabId}.`, url: target }, label, params.risky);
 			if (isGoogleSearch(target)) await this.pace(run, tabId);
+			await this.checkNavigation(run, tabId, { kind: "navigate", title, detail: `Navigate tab ${tabId}.`, url: target }, label, params.risky);
 			return this.load(run, tabId, target, async () => {
 				if (url) return this.input(run, tabId, "Page.navigate", { url });
 				if (action === "reload") return this.input(run, tabId, "Page.reload");
@@ -613,9 +614,9 @@ export class Actions {
 			? { kind: /** @type {const} */ ("open"), title: `open ${url} in a new incognito tab`, detail: "Open a new incognito tab in the Gentle Shell incognito group.", url }
 			: { kind: /** @type {const} */ ("open"), title: `open ${url} in a new tab`, detail: "Open a new tab in the Gentle Shell group.", url };
 		return this.exclusive(async (run) => {
-			await this.checkNavigation(run, undefined, request, undefined, risky, hidden);
-			// Before the tab exists: there is no page yet to label.
+			// Before asking and before the tab exists, so there is no page yet to label.
 			if (isGoogleSearch(url)) await this.pace(run, undefined);
+			await this.checkNavigation(run, undefined, request, undefined, risky, hidden);
 			const opened = await this.step(run, createTab());
 			run.tabs.add(opened.tabId);
 			await this.step(run, this.overlay.move(opened.tabId, null, null, `Open · ${hostOf(url)}`).catch(() => {}));
@@ -1027,7 +1028,8 @@ export class Actions {
 
 	/**
 	 * Waits until the next Google search may load (pacing.js); throws, before
-	 * any input, while Google searches are paused. STOP ends the wait.
+	 * asking and before any input, while Google searches are paused. STOP ends
+	 * the wait.
 	 * @param {Run} run
 	 * @param {number | undefined} tabId where the wait is shown, when there is a tab
 	 */

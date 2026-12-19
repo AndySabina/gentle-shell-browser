@@ -118,4 +118,15 @@ test("S3: a clock moved back never makes the pause longer than 20 minutes", asyn
 	await pacer.record("https://www.google.com/sorry/index");
 	clock.now -= 3_600_000;
 	await assert.rejects(pacer.delay(), { message: pausedMessage(20) });
+	clock.now += SERP_COOLDOWN_MS;
+	assert.equal(await pacer.delay(), 0);
+});
+
+test("unreadable stored state paces nothing instead of failing the search, and the chain goes on", async () => {
+	let fail = true;
+	const pacer = new SerpPacer({ load: async () => { if (fail) throw new Error("storage gone"); return undefined; }, save: async () => {}, now: () => 1, random: () => 0 });
+	assert.equal(await pacer.delay(), 0);
+	await assert.rejects(pacer.record("https://www.google.com/search?q=a"), { message: "storage gone" });
+	fail = false;
+	assert.equal(await pacer.delay(), 0);
 });

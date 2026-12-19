@@ -224,7 +224,7 @@ The prompt appears in the terminal of the session that owns the tab, which may n
 
 Google answers fast searches from one browser with its unusual-traffic page and a CAPTCHA. So the extension keeps Google searches apart on its own; nothing to set up, and no setting turns it off.
 
-- **At least 80 seconds between searches** (plus up to 20 seconds at random), across all your sessions. Loading a Google results page, or searching from a Google page (submitting the search box or pressing Enter), waits its turn. The cursor label shows `Waiting · Google pace N s`; STOP ends the wait.
+- **At least 80 seconds between searches** (plus up to 20 seconds at random), across all your sessions. Loading a Google results page, or searching from a Google page (submitting the search box or pressing Enter), waits its turn. The cursor label shows `Waiting · Google pace N s` (opening a new tab waits before the tab appears); STOP ends the wait.
 - **A CAPTCHA pauses Google searches for 20 minutes**, when any tab lands on Google's unusual-traffic page, your own tabs included. Meanwhile the agent's searches fail at once with "Google searches are paused for N more minutes", and the agent is told not to solve or click the CAPTCHA, but to wait and search again. Other sites work as usual.
 - **Search from a normal tab where you are signed in to Google**, not incognito: incognito has no Google cookies, so Google trusts it less and shows a CAPTCHA sooner.
 

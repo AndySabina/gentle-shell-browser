@@ -1711,3 +1711,34 @@ test("a pacer that cannot record never fails the step", async () => {
 	const { actions } = setup({ level: "never", pacer });
 	assert.deepEqual(await actions.navigate({ tabId: TAB, url: SEARCH }), { url: SEARCH, title: "Example" });
 });
+
+test("S3: in Always ask mode a search during the pause is refused without asking the user", async () => {
+	const pace = pacing({ lastSearchAt: 0, pausedUntil: 5_000_000 + 20 * 60_000 });
+	const { actions, requests, navigations, page, input } = setup({ level: "always", pacer: pace.pacer });
+	await assert.rejects(actions.navigate({ tabId: TAB, url: SEARCH }), { message: PAUSED_20 });
+	await assert.rejects(actions.open(SEARCH, async () => ({ tabId: TAB, groupId: 3 })), { message: PAUSED_20 });
+	page.url = "https://www.google.com/";
+	await assert.rejects(actions.key({ tabId: TAB, key: "Enter" }), { message: PAUSED_20 });
+	await assert.rejects(actions.type({ tabId: TAB, ref: "e2", text: "a", submit: true }), { message: PAUSED_20 });
+	assert.deepEqual(requests, []);
+	assert.deepEqual(navigations(), []);
+	assert.deepEqual(input(), []);
+});
+
+test("item 3: steps on other sites are the same with and without a pacer, even a broken one", async () => {
+	const broken = { delay: async () => { throw new Error("storage gone"); }, record: async () => { throw new Error("storage gone"); } };
+	const runAll = async (pacer?: SetupOptions["pacer"]) => {
+		const set = setup({ level: "never", values: ["", "a"], ...(pacer ? { pacer } : {}) });
+		const results = [
+			await set.actions.navigate({ tabId: TAB, url: "https://example.org/docs" }),
+			await set.actions.click({ tabId: TAB, ref: "e1" }),
+			await set.actions.type({ tabId: TAB, ref: "e2", text: "a", submit: true }),
+			await set.actions.key({ tabId: TAB, key: "Enter" }),
+			await set.actions.open("https://example.org/", async () => ({ tabId: TAB, groupId: 3 })),
+		];
+		return { results, log: set.log };
+	};
+	const plain = await runAll();
+	assert.deepEqual(await runAll(pacing().pacer), plain);
+	assert.deepEqual(await runAll(broken), plain);
+});
