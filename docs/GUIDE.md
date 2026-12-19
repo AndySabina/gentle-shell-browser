@@ -220,6 +220,16 @@ The prompt appears in the terminal of the session that owns the tab, which may n
 | **STOP** in the page banner | The session working in that tab: its running and waiting actions fail with "Stopped by the user in Chrome." and its agent run is aborted. Other sessions go on. |
 | **STOP** in the popup | Every session: all actions stop, the debugger detaches, and every connected session's run is aborted. |
 
+### Google searches
+
+Google answers fast searches from one browser with its unusual-traffic page and a CAPTCHA. So the extension keeps Google searches apart on its own; nothing to set up, and no setting turns it off.
+
+- **At least 80 seconds between searches** (plus up to 20 seconds at random), across all your sessions. Loading a Google results page, or searching from a Google page (submitting the search box or pressing Enter), waits its turn. The cursor label shows `Waiting · Google pace N s`; STOP ends the wait.
+- **A CAPTCHA pauses Google searches for 20 minutes**, when any tab lands on Google's unusual-traffic page, your own tabs included. Meanwhile the agent's searches fail at once with "Google searches are paused for N more minutes", and the agent is told not to solve or click the CAPTCHA, but to wait and search again. Other sites work as usual.
+- **Search from a normal tab where you are signed in to Google**, not incognito: incognito has no Google cookies, so Google trusts it less and shows a CAPTCHA sooner.
+
+The extension never solves a CAPTCHA.
+
 ### Answer WhatsApp messages on its own
 
 The **WhatsApp watch** lets a session answer your WhatsApp Web messages without you typing anything in Gentle Shell. You decide when it runs and which chats it answers.
@@ -458,6 +468,7 @@ The agent itself always has `browser_status`, and gets four more tools only whil
 | "Tab N is not in the Gentle Shell group" | Drag the tab into this session's group, or ask the agent to open the page itself. |
 | The agent's screenshot fails after 5 seconds | Chrome does not paint background tabs. The agent can bring the tab to the front with `browser_act` `activate`, or read the page text instead. You can also switch to the tab yourself. |
 | Every step is denied | Look for the prompt in the terminal of the session that asked; it times out after 5 minutes. |
+| Google keeps asking for a CAPTCHA, or the agent says "Google searches are paused" | The agent waits on its own: Google searches pause for 20 minutes after the CAPTCHA page, then go on. Prefer a normal tab where you are signed in to Google over incognito ([Google searches](#google-searches)). |
 | The agent says "Incognito is off for Gentle Shell Browser" | Turn on **Allow in Incognito** in `chrome://extensions` → Gentle Shell Browser → **Details** ([incognito tabs](#incognito-tabs)), then ask again. |
 | A step is denied without a prompt ("saved rule: deny …") | You saved Always deny for that site and kind. `/browser rules` lists it; `/browser rules clear <site>` or **Remove** in the popup forgets it. |
 | The mode is back to **Always ask** and saved decisions are gone | The extension was removed and loaded again; Chrome deletes an extension's data when you remove it. Reloads and updates keep them. Choose your mode again. |

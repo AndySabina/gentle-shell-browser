@@ -181,6 +181,16 @@ Before a navigation the destination's content is unknown, so only its address is
 - **Reader:** `extension/whatsapp.js` is injected (`chrome.scripting`, host permission for `https://web.whatsapp.com/*` only) while the watch is on and after the tab reloads. It only reads the chat list and never changes the page; switching the watch off removes it.
 - **Replies** are ordinary `browser_act` steps and follow the permission mode. **Files** follow [their own rule](#uploading-files).
 
+## Google search pacing
+
+Google answers rapid searches from one browser with its unusual-traffic page and a CAPTCHA that only the user can pass. The extension keeps searches apart instead (`extension/lib/pacing.js`); there is no setting to turn it off, and it never solves or clicks a CAPTCHA.
+
+- **What counts.** A Google search page is `/search` on `google.<tld>` (bare, `www.`, `ipv4.` or `ipv6.`; not `mail.google.com` and other products); the unusual-traffic page is `/sorry/…` on the same hosts.
+- **The gap.** Two Google search page loads are at least 80 s apart plus 0-20 s random jitter, across all sessions (they share one Chrome and one address). Paced steps: `navigate`, `open`, `back`, `forward` and `reload` to a Google search page, and `type` with `submit` or `key` `Enter` on a Google page. The wait runs inside the action, after its approval and before any input, so other actions queue behind it; the cursor label shows `Waiting · Google pace N s` and STOP ends it. Clicks are not paced, but every step that ends on a search page, a click included, counts as the latest search.
+- **The pause.** When any tab completes a load of the unusual-traffic page, the user's own tabs included, Google searches pause for 20 minutes: a paced step is refused at once with "Google searches are paused for N more minutes: …". A step result, an `open` result or a snapshot on that page tells the agent searches are paused and not to solve or click the CAPTCHA. Other sites work as usual.
+- **State.** `chrome.storage.local` key `serpPace` (the last search and the end of a pause), so it survives a service-worker or Chrome restart; reads and writes go through one chain. A pace wait keeps the service worker awake with an extension call every 20 s.
+- **Tip.** A normal signed-in tab gets fewer CAPTCHAs than incognito, which has no Google cookies.
+
 ## Safety model
 
 | Layer | Guarantee |
@@ -229,5 +239,6 @@ npm run typecheck   # type check (src, test and the extension JS they import)
 | `extension/lib/group.js` | The tab group boundary. |
 | `extension/lib/policy.js`, `navguard.js` | Permission modes, kinds of step, saved decisions, risky pages and actions, the navigation pause and new-tab hold. |
 | `extension/lib/actions.js`, `overlay.js` | Input through CDP and the ghost cursor. |
+| `extension/lib/pacing.js` | Google search pacing and the pause after the unusual-traffic page. |
 | `extension/whatsapp.js` | The WhatsApp Web chat list reader. |
 | `scripts/install-extension.sh` | The install on WSL; on Linux and macOS it runs `npm run install-extension`'s `setup`. |
