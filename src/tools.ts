@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { isGoogleSorry, SORRY_NOTE } from "../extension/lib/pacing.js";
 import { Unanswered } from "../extension/lib/rpc.js";
 import { basename } from "node:path";
 import { MAX_UPLOAD_FILES, type PreparedUpload, prepareUpload } from "./upload.ts";
@@ -72,6 +73,8 @@ interface OpenedTab {
 	tabId: number;
 	groupId: number;
 	incognito?: boolean;
+	/** The page loaded was Google's unusual-traffic page. */
+	googlePaused?: boolean;
 }
 
 interface Risk {
@@ -94,6 +97,8 @@ interface ActionResult {
 	unverified?: string;
 	/** upload only: the names of the real files attached. */
 	attached?: string[];
+	/** The step ended on Google's unusual-traffic page: Google searches are paused. */
+	googlePaused?: boolean;
 }
 
 /** Checks the files of an upload and makes their paths readable for Chrome; throws when one is refused. */
@@ -264,7 +269,7 @@ function actText(params: ActParams, result: ActionResult, loaded: boolean): stri
 	const lines = [doneLine(params, result)];
 	if (result.verified === true) lines.push("The field's value changed.");
 	if (typeof result.unverified === "string") lines.push(`Not verified (${result.unverified}): check the field with browser_snapshot.`);
-	if (loaded || result.urlChanged) lines.push(pageLine(result), ...riskLines(result), SNAPSHOT_AGAIN);
+	if (loaded || result.urlChanged) lines.push(pageLine(result), ...riskLines(result), ...(result.googlePaused ? [SORRY_NOTE] : []), SNAPSHOT_AGAIN);
 	for (const tab of result.newTabs ?? []) {
 		lines.push(`Opened tab ${tab.tabId} ${tab.url} (${tab.added ? "added to the Gentle Shell group" : "closed: the user did not approve it"}).`);
 	}
@@ -301,6 +306,7 @@ export function formatSnapshot(snapshot: Snapshot, details = false): string {
 	const lines = [
 		`Page: ${snapshot.title}`,
 		`URL: ${snapshot.url}`,
+		...(isGoogleSorry(snapshot.url) ? [SORRY_NOTE] : []),
 		...riskLines(snapshot),
 		`Viewport: ${viewport.width}x${viewport.height}, scrollY ${viewport.scrollY}`,
 		...(snapshot.unsettled ? [UNSETTLED] : []),
@@ -391,7 +397,7 @@ export function registerBrowserTools(
 		executionMode: "sequential",
 		defaultActive: false,
 		description:
-			'One step in a group tab (tabId; not for open). click: ref, or x,y in viewport CSS px. type: text into ref or the focus; clear empties it, submit presses Enter. key: e.g. Enter, Control+a. scroll: deltaY > 0 is down (600 ≈ a screen). navigate/open: url (open: new tab; incognito: true for incognito). upload: ref (a file input or what opens its chooser), files: 1-10 absolute paths; sensitive files are refused. activate: bring the tab to the front of its window, for browser_screenshot. Use refs from the latest browser_snapshot (preferred). May wait for user approval; on "The user did not approve:" do not retry unless asked. STOP ends the run: do not retry. risky: true only adds an approval.',
+			'One step in a group tab (tabId; not for open). click: ref, or x,y in viewport CSS px. type: text into ref or the focus; clear empties it, submit presses Enter. key: e.g. Enter, Control+a. scroll: deltaY > 0 is down (600 ≈ a screen). navigate/open: url (open: new tab; incognito: true for incognito). upload: ref (a file input or what opens its chooser), files: 1-10 absolute paths; sensitive files are refused. activate: bring the tab to the front of its window, for browser_screenshot. Google searches are paced (80-100 s apart). Use refs from the latest browser_snapshot (preferred). May wait for user approval; on "The user did not approve:" do not retry unless asked. STOP ends the run: do not retry. risky: true only adds an approval.',
 		parameters: Type.Object({
 			action: Type.Enum([...ACTIONS]),
 			tabId: Type.Optional(tabIdField),
@@ -435,7 +441,7 @@ export function registerBrowserTools(
 			}
 			const text =
 				"groupId" in result
-					? `Opened ${params.url} in tab ${result.tabId} of the Gentle Shell ${result.incognito === true ? "incognito " : ""}group.`
+					? [`Opened ${params.url} in tab ${result.tabId} of the Gentle Shell ${result.incognito === true ? "incognito " : ""}group.`, ...(result.googlePaused ? [SORRY_NOTE] : [])].join("\n")
 					: actText(params, result, request.method === "navigate");
 			return { content: [{ type: "text", text }], details: result };
 		},
