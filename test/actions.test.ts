@@ -1584,7 +1584,9 @@ function pacing(state?: { lastSearchAt: number; pausedUntil: number }) {
 	const clock = { now: 5_000_000 };
 	let stored: unknown = state;
 	const pacer = new SerpPacer({ load: async () => stored, save: async (next: unknown) => void (stored = next), now: () => clock.now, random: () => 0 });
-	return { pacer, clock, stored: () => stored as { lastSearchAt: number; pausedUntil: number } | undefined };
+	// The fake sleep moves this clock, as a real wait would.
+	const advance = async (ms: number) => void (clock.now += ms);
+	return { pacer, clock, advance, stored: () => stored as { lastSearchAt: number; pausedUntil: number } | undefined };
 }
 
 const SEARCH = "https://www.google.com/search?q=zapatillas";
@@ -1594,7 +1596,7 @@ const PAUSED_20 =
 
 test("S1, S5: navigate to a Google search right after another waits the pace, labelled, before loading", async () => {
 	const pace = pacing({ lastSearchAt: 5_000_000 - 30_000, pausedUntil: 0 });
-	const { actions, log } = setup({ level: "never", pacer: pace.pacer });
+	const { actions, log } = setup({ level: "never", pacer: pace.pacer, sleep: pace.advance });
 	const result = await actions.navigate({ tabId: TAB, url: SEARCH });
 	assert.deepEqual(log, [
 		"move null,null Navigate · www.google.com",
@@ -1608,12 +1610,13 @@ test("S1, S5: navigate to a Google search right after another waits the pace, la
 		"guard off",
 	]);
 	assert.deepEqual(result, { url: SEARCH, title: "Example" });
-	assert.equal(pace.stored()?.lastSearchAt, 5_000_000);
+	// Counted when the page loaded, after the wait.
+	assert.equal(pace.stored()?.lastSearchAt, 5_050_000);
 });
 
 test("S1: the first Google search and other sites do not wait", async () => {
 	const pace = pacing();
-	const { actions, log } = setup({ level: "never", pacer: pace.pacer });
+	const { actions, log } = setup({ level: "never", pacer: pace.pacer, sleep: pace.advance });
 	await actions.navigate({ tabId: TAB, url: SEARCH });
 	await actions.navigate({ tabId: TAB, url: "https://example.org/docs" });
 	assert.equal(log.filter((line) => line.startsWith("sleep") || line.startsWith("move null,null Waiting · Google")).length, 0);
@@ -1622,14 +1625,14 @@ test("S1: the first Google search and other sites do not wait", async () => {
 test("S2: reload of a Google search is paced like a new one", async () => {
 	const pace = pacing({ lastSearchAt: 5_000_000, pausedUntil: 0 });
 	const history = { currentIndex: 0, entries: [{ id: 7, url: SEARCH }] };
-	const { actions, log } = setup({ level: "never", pacer: pace.pacer, history });
+	const { actions, log } = setup({ level: "never", pacer: pace.pacer, sleep: pace.advance, history });
 	await actions.navigate({ tabId: TAB, action: "reload" });
 	assert.ok(log.indexOf("sleep 80000") >= 0 && log.indexOf("sleep 80000") < log.indexOf("Page.reload"));
 });
 
 test("S1, S2: open of a Google search waits the pace before the tab exists", async () => {
 	const pace = pacing({ lastSearchAt: 5_000_000, pausedUntil: 0 });
-	const { actions, log } = setup({ level: "never", pacer: pace.pacer });
+	const { actions, log } = setup({ level: "never", pacer: pace.pacer, sleep: pace.advance });
 	const createTab = async () => {
 		log.push("create tab");
 		return { tabId: TAB, groupId: 3 };
@@ -1639,20 +1642,27 @@ test("S1, S2: open of a Google search waits the pace before the tab exists", asy
 });
 
 test("S2: type with submit and key Enter on a Google page are paced; plain typing, other keys and other sites are not", async () => {
-	const pace = pacing({ lastSearchAt: 5_000_000, pausedUntil: 0 });
-	const { actions, log, page } = setup({ level: "never", pacer: pace.pacer, values: ["", "a", "", "a", "", "a"] });
+	const pace = pacing();
+	const { actions, log, page } = setup({ level: "never", pacer: pace.pacer, sleep: pace.advance, values: ["", "a", "", "a", "", "a"] });
+	// A search just now before each step, so a paced step has a long wait.
+	const searched = () => pace.pacer.record(SEARCH);
+	const waits = () => log.filter((line) => /^sleep \d{5,}$/.test(line)).length;
 	page.url = "https://www.google.com/";
+	await searched();
 	await actions.type({ tabId: TAB, ref: "e2", text: "a" });
 	await actions.key({ tabId: TAB, key: "Tab" });
-	assert.equal(log.filter((line) => line === "sleep 80000").length, 0);
+	assert.equal(waits(), 0);
+	await searched();
 	await actions.type({ tabId: TAB, ref: "e2", text: "a", submit: true });
-	assert.equal(log.filter((line) => line === "sleep 80000").length, 1);
+	assert.equal(waits(), 1);
+	await searched();
 	await actions.key({ tabId: TAB, key: "Enter" });
-	assert.equal(log.filter((line) => line === "sleep 80000").length, 2);
+	assert.equal(waits(), 2);
 	page.url = "https://example.com/";
+	await searched();
 	await actions.type({ tabId: TAB, ref: "e2", text: "a", submit: true });
 	await actions.key({ tabId: TAB, key: "Enter" });
-	assert.equal(log.filter((line) => line === "sleep 80000").length, 2);
+	assert.equal(waits(), 2);
 });
 
 test("S2: a click that ends on a Google search counts as the latest search", async () => {
@@ -1669,7 +1679,7 @@ test("S2: a click that ends on a Google search counts as the latest search", asy
 
 test("S3, S4: landing on the unusual-traffic page pauses Google searches and says so; a paced step is then refused with no input", async () => {
 	const pace = pacing();
-	const { actions, navigations } = setup({ level: "never", pacer: pace.pacer });
+	const { actions, navigations } = setup({ level: "never", pacer: pace.pacer, sleep: pace.advance });
 	const landed = await actions.navigate({ tabId: TAB, url: SORRY });
 	assert.deepEqual(landed, { url: SORRY, title: "Example", googlePaused: true });
 	assert.equal(pace.stored()?.pausedUntil, 5_000_000 + 20 * 60_000);
@@ -1682,7 +1692,7 @@ test("S3, S4: landing on the unusual-traffic page pauses Google searches and say
 
 test("S3: during the pause a paced open is refused before the tab exists", async () => {
 	const pace = pacing({ lastSearchAt: 0, pausedUntil: 5_000_000 + 20 * 60_000 });
-	const { actions } = setup({ level: "never", pacer: pace.pacer });
+	const { actions } = setup({ level: "never", pacer: pace.pacer, sleep: pace.advance });
 	let created = 0;
 	await assert.rejects(actions.open(SEARCH, async () => (created++, { tabId: TAB, groupId: 3 })), { message: PAUSED_20 });
 	assert.equal(created, 0);
@@ -1690,7 +1700,7 @@ test("S3: during the pause a paced open is refused before the tab exists", async
 
 test("S4: open that lands on the unusual-traffic page says Google searches are paused", async () => {
 	const pace = pacing();
-	const { actions } = setup({ level: "never", pacer: pace.pacer });
+	const { actions } = setup({ level: "never", pacer: pace.pacer, sleep: pace.advance });
 	assert.deepEqual(await actions.open(SORRY, async () => ({ tabId: TAB, groupId: 3 })), { tabId: TAB, groupId: 3, googlePaused: true });
 });
 
@@ -1714,7 +1724,7 @@ test("a pacer that cannot record never fails the step", async () => {
 
 test("S3: in Always ask mode a search during the pause is refused without asking the user", async () => {
 	const pace = pacing({ lastSearchAt: 0, pausedUntil: 5_000_000 + 20 * 60_000 });
-	const { actions, requests, navigations, page, input } = setup({ level: "always", pacer: pace.pacer });
+	const { actions, requests, navigations, page, input } = setup({ level: "always", pacer: pace.pacer, sleep: pace.advance });
 	await assert.rejects(actions.navigate({ tabId: TAB, url: SEARCH }), { message: PAUSED_20 });
 	await assert.rejects(actions.open(SEARCH, async () => ({ tabId: TAB, groupId: 3 })), { message: PAUSED_20 });
 	page.url = "https://www.google.com/";
@@ -1725,7 +1735,7 @@ test("S3: in Always ask mode a search during the pause is refused without asking
 	assert.deepEqual(input(), []);
 });
 
-test("item 3: steps on other sites are the same with and without a pacer, even a broken one", async () => {
+test("S3: steps on other sites are the same with and without a pacer, even a broken one", async () => {
 	const broken = { delay: async () => { throw new Error("storage gone"); }, record: async () => { throw new Error("storage gone"); } };
 	const runAll = async (pacer?: SetupOptions["pacer"]) => {
 		const set = setup({ level: "never", values: ["", "a"], ...(pacer ? { pacer } : {}) });
@@ -1741,4 +1751,26 @@ test("item 3: steps on other sites are the same with and without a pacer, even a
 	const plain = await runAll();
 	assert.deepEqual(await runAll(pacing().pacer), plain);
 	assert.deepEqual(await runAll(broken), plain);
+});
+
+test("S1, S3: the pace is asked again after each wait, so a pause recorded meanwhile refuses the search", async () => {
+	const answers: (number | Error)[] = [80_000, new Error("paused meanwhile")];
+	const pacer = { delay: async () => { const next = answers.shift() ?? 0; if (next instanceof Error) throw next; return next; }, record: async () => {} };
+	const { actions, navigations, log } = setup({ level: "never", pacer });
+	await assert.rejects(actions.navigate({ tabId: TAB, url: SEARCH }), { message: "paused meanwhile" });
+	assert.ok(log.includes("sleep 80000"));
+	assert.deepEqual(navigations(), []);
+});
+
+test("S1: a search recorded meanwhile makes the step wait again", async () => {
+	const answers = [80_000, 30_000, 0];
+	const pacer = { delay: async () => answers.shift() ?? 0, record: async () => {} };
+	const { actions, log } = setup({ level: "never", pacer });
+	await actions.navigate({ tabId: TAB, url: SEARCH });
+	assert.deepEqual(log.filter((line) => line.startsWith("sleep") || line.includes("Google pace")), [
+		"move null,null Waiting · Google pace 80 s",
+		"sleep 80000",
+		"move null,null Waiting · Google pace 30 s",
+		"sleep 30000",
+	]);
 });

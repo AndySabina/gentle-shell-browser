@@ -15,8 +15,7 @@ export const SERP_COOLDOWN_MS = 20 * 60_000;
 export const PACE_KEY = "serpPace";
 
 /** What the agent is told on the unusual-traffic page. */
-export const SORRY_NOTE =
-	"Google showed its unusual-traffic (CAPTCHA) page: Google searches are paused for 20 minutes. Do not solve or click the CAPTCHA; wait, then search again. Other sites work as usual.";
+export const SORRY_NOTE = `Google showed its unusual-traffic (CAPTCHA) page: Google searches are paused for ${SERP_COOLDOWN_MS / 60_000} minutes. Do not solve or click the CAPTCHA; wait, then search again. Other sites work as usual.`;
 
 // www.google.com, google.de, google.co.uk, google.com.ar; www., ipv4. and ipv6. only:
 // mail.google.com and the like are other products, not search.

@@ -112,9 +112,10 @@ const guard = new NavGuard({
 	incognito: incognitoTab,
 });
 /**
- * Waits `ms`. A Google pace wait lasts up to 100 s with no other traffic, and an
- * idle service worker is stopped after 30 s: an extension call every 20 s keeps
- * this one running until the wait ends.
+ * Every Actions sleep: waits `ms`. A Google pace wait lasts up to 100 s with no
+ * other traffic, and an idle service worker is stopped after 30 s: an extension
+ * call every 20 s keeps this one running until a long wait ends (short sleeps
+ * end before the first call).
  * @param {number} ms
  */
 function wakefulSleep(ms) {

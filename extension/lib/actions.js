@@ -1035,10 +1035,11 @@ export class Actions {
 	 */
 	async pace(run, tabId) {
 		if (!this.pacer) return;
-		const ms = await this.step(run, this.pacer.delay());
-		if (ms <= 0) return;
-		if (tabId !== undefined) await this.step(run, this.overlay.move(tabId, null, null, `Waiting · Google pace ${Math.ceil(ms / 1000)} s`).catch(() => {}));
-		await this.step(run, this.sleep(ms));
+		// Asked again after each wait: a search or a pause recorded meanwhile (another tab) still counts.
+		for (let ms = await this.step(run, this.pacer.delay()); ms > 0; ms = await this.step(run, this.pacer.delay())) {
+			if (tabId !== undefined) await this.step(run, this.overlay.move(tabId, null, null, `Waiting · Google pace ${Math.ceil(ms / 1000)} s`).catch(() => {}));
+			await this.step(run, this.sleep(ms));
+		}
 	}
 
 	/**
