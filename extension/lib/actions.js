@@ -16,6 +16,7 @@
 import { keyEvent } from "./keys.js";
 import { pageInfoExpression, pageRiskExpression, resolveRefExpression } from "./page.js";
 import { decideStep, isRiskyPage, NOT_APPROVED, normalizeMode, readAnswer, siteOf, stepCategory, WAITING_LABEL } from "./policy.js";
+import { isGoogleHost, isGoogleSearch, isGoogleSorry } from "./pacing.js";
 import { isWhatsAppUrl, openChatAllowed, openChatExpression, openChatName } from "./whatsapp.js";
 
 export const STOPPED = "Stopped by the user in Chrome.";
@@ -83,9 +84,11 @@ const oneFile = (what, count) => `${what} takes one file, but ${count} were give
  *   saveRule?: SaveRule,
  *   allowList?: () => Promise<string[]>,
  *   incognito?: (tabId: number) => Promise<boolean>,
+ *   pacer?: Pick<import("./pacing.js").SerpPacer, "delay" | "record">,
  * }} ActionsDeps `saveRule` stores a decision the user chose to remember; `allowList` is the
  *   WhatsApp watch allow list (uploads into those chats do not ask); `incognito` says whether
- *   a tab is incognito, where no decision is offered to save (default: never)
+ *   a tab is incognito, where no decision is offered to save (default: never); `pacer` keeps
+ *   Google searches apart (pacing.js; none: no pacing)
  */
 
 /**
@@ -298,6 +301,7 @@ export class Actions {
 		this.saveRule = deps.saveRule;
 		this.allowList = deps.allowList ?? (async () => []);
 		this.incognito = deps.incognito ?? (async () => false);
+		this.pacer = deps.pacer;
 		/** @type {Set<Run>} actions running or waiting their turn */
 		this.runs = new Set();
 		/** @type {Promise<void>} settles when the action before the newest one ended */
@@ -348,6 +352,7 @@ export class Actions {
 			// Never the typed text: it may be a secret.
 			const into = element?.name ? JSON.stringify(element.name) : "the focused field";
 			await this.check(run, tabId, { kind: "type", element, submit, pageUrl: before.url, agentRisky: params.risky }, `type into ${into}${submit ? " and press Enter" : ""} on ${hostOf(before.url)}`, { ...at, label });
+			if (submit && isGoogleHost(before.url)) await this.pace(run, tabId);
 			return this.guarded(run, tabId, {}, async () => {
 				if (target && ref !== undefined) {
 					const field = await this.aim(run, tabId, ref, target, label);
@@ -391,6 +396,7 @@ export class Actions {
 			await this.step(run, this.overlay.move(tabId, null, null, label));
 			const where = element?.name ? ` in ${JSON.stringify(element.name)}` : "";
 			await this.check(run, tabId, { kind: "key", key, element, pageUrl: before.url, agentRisky: params.risky }, `press ${key}${where} on ${hostOf(before.url)}`, { x: null, y: null, label });
+			if (key === "Enter" && isGoogleHost(before.url)) await this.pace(run, tabId);
 			return this.guarded(run, tabId, {}, async () => {
 				await this.keyPress(run, tabId, event);
 				return this.settle(run, tabId, before);
@@ -448,6 +454,7 @@ export class Actions {
 			const target = String(destination);
 			const title = url ? `open ${url} in tab ${tabId}` : `${action === "reload" ? "reload" : `go ${action} to`} ${target} in tab ${tabId}`;
 			await this.checkNavigation(run, tabId, { kind: "navigate", title, detail: `Navigate tab ${tabId}.`, url: target }, label, params.risky);
+			if (isGoogleSearch(target)) await this.pace(run, tabId);
 			return this.load(run, tabId, target, async () => {
 				if (url) return this.input(run, tabId, "Page.navigate", { url });
 				if (action === "reload") return this.input(run, tabId, "Page.reload");
@@ -607,11 +614,13 @@ export class Actions {
 			: { kind: /** @type {const} */ ("open"), title: `open ${url} in a new tab`, detail: "Open a new tab in the Gentle Shell group.", url };
 		return this.exclusive(async (run) => {
 			await this.checkNavigation(run, undefined, request, undefined, risky, hidden);
+			// Before the tab exists: there is no page yet to label.
+			if (isGoogleSearch(url)) await this.pace(run, undefined);
 			const opened = await this.step(run, createTab());
 			run.tabs.add(opened.tabId);
 			await this.step(run, this.overlay.move(opened.tabId, null, null, `Open · ${hostOf(url)}`).catch(() => {}));
-			await this.load(run, opened.tabId, url, () => this.input(run, opened.tabId, "Page.navigate", { url }));
-			return opened;
+			const loaded = await this.load(run, opened.tabId, url, () => this.input(run, opened.tabId, "Page.navigate", { url }));
+			return loaded.googlePaused ? { ...opened, googlePaused: /** @type {const} */ (true) } : opened;
 		}, scope);
 	}
 
@@ -657,7 +666,8 @@ export class Actions {
 			const { url: now, title } = await this.info(run, tabId);
 			// Never pauses: a risky page makes the next action on it ask.
 			const risk = await this.pageRisk(run, tabId, now);
-			return { url: now, title, ...(newTabs?.length ? { newTabs } : {}), ...(risk.risky ? { risk } : {}) };
+			const paused = await this.landed(now);
+			return { url: now, title, ...(newTabs?.length ? { newTabs } : {}), ...(risk.risky ? { risk } : {}), ...paused };
 		});
 	}
 
@@ -1011,6 +1021,32 @@ export class Actions {
 		// A new page never pauses here: if it looks risky, the next action on it asks.
 		const risk = urlChanged ? await this.pageRisk(run, tabId, url) : undefined;
 		if (urlChanged) await this.step(run, this.overlay.move(tabId, null, null, `URL changed → ${shortUrl(url)}`).catch(() => {}));
-		return { url, title, urlChanged, ...(newTabs?.length ? { newTabs } : {}), ...(risk?.risky ? { risk } : {}) };
+		const paused = urlChanged ? await this.landed(url) : {};
+		return { url, title, urlChanged, ...(newTabs?.length ? { newTabs } : {}), ...(risk?.risky ? { risk } : {}), ...paused };
+	}
+
+	/**
+	 * Waits until the next Google search may load (pacing.js); throws, before
+	 * any input, while Google searches are paused. STOP ends the wait.
+	 * @param {Run} run
+	 * @param {number | undefined} tabId where the wait is shown, when there is a tab
+	 */
+	async pace(run, tabId) {
+		if (!this.pacer) return;
+		const ms = await this.step(run, this.pacer.delay());
+		if (ms <= 0) return;
+		if (tabId !== undefined) await this.step(run, this.overlay.move(tabId, null, null, `Waiting · Google pace ${Math.ceil(ms / 1000)} s`).catch(() => {}));
+		await this.step(run, this.sleep(ms));
+	}
+
+	/**
+	 * Notes the page a step ended on for the pacer; never fails the step.
+	 * @param {string} url
+	 * @returns {Promise<{googlePaused?: true}>} set on Google's unusual-traffic page
+	 */
+	async landed(url) {
+		if (!this.pacer) return {};
+		await this.pacer.record(url).catch(() => {});
+		return isGoogleSorry(url) ? { googlePaused: true } : {};
 	}
 }

@@ -66,8 +66,8 @@ function definitionsSize(tools: Map<string, any>): number {
 
 test("the browser tool definitions stay small", () => {
 	const { tools } = setup(async () => undefined);
-	// 2200 before incognito; its parameter and its few words in browser_act cost 60, browser_snapshot's ref 50, and activate 90.
-	assert.ok(definitionsSize(tools) <= 2400, `${definitionsSize(tools)} chars`);
+	// 2200 before incognito; its parameter and its few words in browser_act cost 60, browser_snapshot's ref 50, activate 90, and the Google pacing note 45.
+	assert.ok(definitionsSize(tools) <= 2445, `${definitionsSize(tools)} chars`);
 });
 
 test("the short descriptions keep the facts the model needs", () => {
@@ -831,4 +831,30 @@ test("browser_status, while Chrome is connected, gives the status and says the t
 	const result = await statusTool(lines, true).execute("call-1", {}, undefined, undefined, {});
 	assert.equal(result.content[0].text, [...lines, "Chrome is connected: use browser_tabs, browser_snapshot, browser_act and browser_screenshot."].join("\n"));
 	assert.deepEqual(result.details, { connected: true });
+});
+
+const SORRY_URL = "https://www.google.com/sorry/index?continue=x";
+const SORRY_LINE =
+	"Google showed its unusual-traffic (CAPTCHA) page: Google searches are paused for 20 minutes. Do not solve or click the CAPTCHA; wait, then search again. Other sites work as usual.";
+
+test("S4: a snapshot of Google's unusual-traffic page says searches are paused, right after the URL, and only there", async () => {
+	const { run } = setup(async () => ({ ...SNAPSHOT, url: SORRY_URL }));
+	const lines = (await run("browser_snapshot", { tabId: 5 })).content[0].text.split("\n");
+	assert.deepEqual(lines.slice(1, 3), [`URL: ${SORRY_URL}`, SORRY_LINE]);
+	const other = setup(async () => SNAPSHOT);
+	assert.ok(!(await other.run("browser_snapshot", { tabId: 5 })).content[0].text.includes("unusual-traffic"));
+});
+
+test("S4: a step or an open that lands on the unusual-traffic page says searches are paused", async () => {
+	const act = setup(async () => ({ url: SORRY_URL, title: "Sorry", googlePaused: true }));
+	const text = (await act.run("browser_act", { action: "navigate", tabId: 5, url: "https://www.google.com/search?q=a" })).content[0].text;
+	assert.deepEqual(text.split("\n"), ["Navigated tab 5.", `Now at: "Sorry" ${SORRY_URL}`, SORRY_LINE, "The page changed: take a new browser_snapshot before using element refs again."]);
+	const open = setup(async () => ({ tabId: 9, groupId: 3, googlePaused: true }));
+	const opened = (await open.run("browser_act", { action: "open", url: "https://www.google.com/search?q=a" })).content[0].text;
+	assert.deepEqual(opened.split("\n"), ["Opened https://www.google.com/search?q=a in tab 9 of the Gentle Shell group.", SORRY_LINE]);
+});
+
+test("S1: browser_act tells the agent that Google searches are paced, so a wait is not a hang", () => {
+	const { tools } = setup(async () => undefined);
+	assert.match(tools.get("browser_act").description, /Google searches are paced \(80-100 s apart\)/);
 });

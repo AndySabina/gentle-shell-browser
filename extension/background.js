@@ -8,6 +8,7 @@ import { Debugger } from "./lib/cdp.js";
 import { Connection } from "./lib/connection.js";
 import { TabGroup } from "./lib/group.js";
 import { NavGuard } from "./lib/navguard.js";
+import { PACE_KEY, SerpPacer } from "./lib/pacing.js";
 import { Overlay, STOP_BINDING } from "./lib/overlay.js";
 import { MODES, normalizeSettings, WAITING_LABEL, withoutRule, withoutSite, withRule } from "./lib/policy.js";
 import { HELPER, helperFromReply, parseDiscovery, SessionManager, sessionHandlers } from "./lib/sessions.js";
@@ -110,12 +111,33 @@ const guard = new NavGuard({
 	opened: (opener) => sessions.openedFor(opener),
 	incognito: incognitoTab,
 });
+/**
+ * Waits `ms`. A Google pace wait lasts up to 100 s with no other traffic, and an
+ * idle service worker is stopped after 30 s: an extension call every 20 s keeps
+ * this one running until the wait ends.
+ * @param {number} ms
+ */
+function wakefulSleep(ms) {
+	return new Promise((resolve) => {
+		const tick = setInterval(() => void chrome.runtime.getPlatformInfo().catch(() => {}), 20_000);
+		setTimeout(() => {
+			clearInterval(tick);
+			resolve(undefined);
+		}, ms);
+	});
+}
+
+// Google searches kept apart across all sessions: they share this Chrome and its address.
+const pacer = new SerpPacer({
+	load: async () => (await chrome.storage.local.get(PACE_KEY))[PACE_KEY],
+	save: (state) => chrome.storage.local.set({ [PACE_KEY]: state }),
+});
 // One action at a time across all sessions. Each call brings its session's
 // group check and approval route; without one, nothing is a member and nothing is approved.
 const actions = new Actions({
 	cdp,
 	overlay,
-	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	sleep: wakefulSleep,
 	settings: policySettings,
 	approve: async () => false,
 	guard,
@@ -123,6 +145,7 @@ const actions = new Actions({
 	saveRule,
 	// Uploads into a chat on the watch allow list go ahead without asking; the list is the watch's own.
 	allowList: () => watch.allowList(),
+	pacer,
 	incognito: incognitoTab,
 });
 
@@ -231,6 +254,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, change) => {
 // A page load drops the WhatsApp reader; a tab that joins a group may now be watched.
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 	if (change.status === "complete" || change.groupId !== undefined) void watch.tabLoaded(tabId, tab.url ?? "");
+	// Any tab's Google search or unusual-traffic page counts, the user's own too: Google sees one browser.
+	if (change.status === "complete") void pacer.record(tab.url ?? "").catch(() => {});
 });
 
 /** Asks the native messaging host for the token and the live sessions, then connects to them. */
