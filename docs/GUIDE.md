@@ -363,7 +363,7 @@ Opening a page is paused while it waits for your answer. A few page changes happ
 | Change | What happens |
 |--------|--------------|
 | In-page changes: a single-page app switching views, or a page rewriting its own address | They stay on the same site, so the answer that let the step through covers them. Nothing more is asked, in any mode; the agent is told the new address. |
-| A page restored from the back-forward cache, or one Chrome had prerendered | Checked right after it shows, as opening that page: Never ask and a saved allow keep it; otherwise you get a prompt ("keep \<address\> open in tab \<id\>"). **Deny**, a saved deny or no answer takes the tab back to the page before, and the step fails. |
+| A page restored from the back-forward cache, or one Chrome had prerendered | Checked right after it shows, as opening that page: Never ask and a saved allow keep it; otherwise you get a prompt ("keep \<address\> open in tab \<id\>"). **Deny**, a saved deny or no answer takes the tab back to the page before, and the step fails. A change right after a step returned is decided before the next step in that tab that can change the page: that step waits for your answer, and on **Deny** it fails without running. |
 
 ### Uploading files
 

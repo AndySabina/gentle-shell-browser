@@ -1774,3 +1774,29 @@ test("S1: a search recorded meanwhile makes the step wait again", async () => {
 		"sleep 30000",
 	]);
 });
+
+test("S3: a STOPped action's guard begin never leaves interception on after a late keep prompt is answered", async () => {
+	let answer: (value: boolean) => void = () => {};
+	const B_TAB = 6;
+	const { actions, sent, fire } = setup({
+		realGuard: true,
+		level: "always",
+		approve: (request: any) => (String(request.title).startsWith("keep") ? new Promise((resolve) => (answer = resolve)) : true),
+	});
+	await actions.click({ tabId: TAB, ref: "e1" }, { owner: "A" });
+	fire("Page.frameNavigated", { frame: { id: "MAIN", url: "https://other.test/cached" }, type: "BackForwardCacheRestore" });
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	const second = actions.click({ tabId: TAB, ref: "e1" }, { owner: "A" });
+	second.catch(() => {});
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	const other = actions.scroll({ tabId: B_TAB, deltaY: 100 }, { owner: "B" });
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	await actions.stop("A");
+	await assert.rejects(second, { message: STOPPED });
+	await other;
+	answer(true);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	const tabFetch = sent.filter((entry) => entry.tabId === TAB && entry.method.startsWith("Fetch.")).map((entry) => entry.method);
+	assert.equal((actions as any).guard.windows.get(TAB), undefined);
+	assert.equal(tabFetch.at(-1), "Fetch.disable");
+});

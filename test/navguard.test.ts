@@ -21,6 +21,7 @@ function setup(
 		incognito?: (tabId: number) => boolean | Promise<boolean>;
 		/** The main frame's address when the action window begins. */
 		frameUrl?: string;
+		graceMs?: number;
 	} = {},
 ) {
 	const incognitoAsked: number[] = [];
@@ -61,7 +62,7 @@ function setup(
 			return options.approve ? options.approve(request) : true;
 		},
 		waiting: (tabId: number) => waiting.push(tabId),
-		graceMs: 0,
+		graceMs: options.graceMs ?? 0,
 		opened: options.opened,
 		newTabWaitMs: options.newTabWaitMs ?? 0,
 		lateGroupMs: options.lateGroupMs,
@@ -892,6 +893,104 @@ test("S3: two denied unpaused changes send the tab back to the page before both,
 	guard.end(TAB);
 });
 
+const LATE = `The user did not approve: keep ${CACHED} open. The tab went back to the previous page. This happened after the previous action returned, so this action did not run.`;
+
+/** Runs one action that returns before any page change. */
+async function finishedAction(guard: NavGuard) {
+	await guard.begin(TAB);
+	assert.deepEqual(await guard.drain(TAB), []);
+	guard.end(TAB);
+}
+
+test("S3: a change denied after its action returned fails the next action before it runs; reported once", async () => {
+	const { guard, fire, pause, asked, navigations, fetchCalls, sent } = setup({ approve: () => false, graceMs: 60_000 });
+	await finishedAction(guard);
+	fire("Page.frameNavigated", restore(CACHED));
+	await tick();
+	assert.deepEqual(navigations(), ["https://example.com/"]);
+	const back = await pause("https://example.com/");
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.continueRequest", { requestId: back }]);
+	const before = sent.length;
+	await assert.rejects(guard.begin(TAB), { message: LATE });
+	// The action never started: nothing was sent to the tab.
+	assert.deepEqual(sent.slice(before), []);
+	// Reported once: the action after it runs.
+	await finishedAction(guard);
+	assert.equal(asked.length, 1);
+	await guard.stop();
+});
+
+test("S3: an action that begins while a late change is still asked waits for the answer, and the load back is not asked again", async () => {
+	let answer: (value: boolean) => void = () => {};
+	let calls = 0;
+	const { guard, fire, pause, asked, fetchCalls } = setup({ graceMs: 60_000, approve: () => (calls++ === 0 ? new Promise((resolve) => (answer = resolve)) : false) });
+	await finishedAction(guard);
+	fire("Page.frameNavigated", restore(CACHED));
+	await tick();
+	assert.equal(asked.length, 1);
+	let settled = false;
+	const next = guard.begin(TAB).then(
+		() => ((settled = true), undefined),
+		(error: Error) => ((settled = true), error),
+	);
+	await tick();
+	assert.equal(settled, false);
+	answer(false);
+	assert.equal((await next)?.message, LATE);
+	const back = await pause("https://example.com/");
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.continueRequest", { requestId: back }]);
+	assert.equal(asked.length, 1);
+	await guard.stop();
+});
+
+test("S3: a late denial is still reported after the action window closed", async () => {
+	const { guard, fire, navigations, fetchCalls } = setup({ approve: () => false });
+	await finishedAction(guard);
+	fire("Page.frameNavigated", restore(CACHED));
+	await tick();
+	assert.deepEqual(navigations(), ["https://example.com/"]);
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.disable", {}]);
+	await assert.rejects(guard.begin(TAB), { message: LATE });
+	await finishedAction(guard);
+});
+
+test("S3: a late change the mode allows lets the next action run", async () => {
+	const { guard, fire, asked, navigations } = setup({ level: "never", graceMs: 60_000 });
+	await finishedAction(guard);
+	fire("Page.frameNavigated", restore(CACHED));
+	await tick();
+	await finishedAction(guard);
+	assert.deepEqual(asked, []);
+	assert.deepEqual(navigations(), []);
+	await guard.stop();
+});
+
+test("S3: a change during the next action's setup is asked once; the load back is not asked again", async () => {
+	const { guard, fire, pause, asked, fetchCalls, sent } = setup({ approve: () => false, graceMs: 60_000 });
+	await finishedAction(guard);
+	const cdp = (guard as any).cdp;
+	const send = cdp.send.bind(cdp);
+	let armed = true;
+	cdp.send = async (tabId: number, method: string, params?: any) => {
+		if (armed && method === "Page.enable") {
+			armed = false;
+			fire("Page.frameNavigated", restore(CACHED));
+		}
+		return send(tabId, method, params);
+	};
+	await guard.begin(TAB);
+	await tick();
+	const back = await pause("https://example.com/");
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.continueRequest", { requestId: back }]);
+	assert.equal(asked.length, 1);
+	// Decided during this action: its drain reports it, not the next action.
+	await assert.rejects(guard.drain(TAB), { message: `The user did not approve: keep ${CACHED} open. The tab went back to the previous page.` });
+	guard.end(TAB);
+	assert.ok(sent.length > 0);
+	await finishedAction(guard);
+	await guard.stop();
+});
+
 test("S3: in incognito the keep prompt offers no saved decision", async () => {
 	const { guard, fire, asked } = setup({ level: "remember", incognito: () => true });
 	await guard.begin(TAB);
@@ -900,4 +999,19 @@ test("S3: in incognito the keep prompt offers no saved decision", async () => {
 	assert.equal(asked.length, 1);
 	assert.equal(asked[0].request.remember, undefined);
 	guard.end(TAB);
+});
+
+test("end with a window that was replaced meanwhile leaves the current window open", async () => {
+	const { guard, fetchCalls } = setup();
+	const old = await guard.begin(TAB);
+	guard.end(TAB);
+	await tick();
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.disable", {}]);
+	await guard.begin(TAB);
+	guard.end(TAB, old);
+	await tick();
+	assert.deepEqual(fetchCalls().at(-1), ENABLE);
+	guard.end(TAB);
+	await tick();
+	assert.deepEqual(fetchCalls().at(-1), ["Fetch.disable", {}]);
 });

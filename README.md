@@ -196,7 +196,7 @@ The safety model, layer by layer, is in [the architecture notes](docs/ARCHITECTU
 
 ## Limitations
 
-- **Some page changes cannot be paused.** In-page (SPA) route changes stay on the same site, so the decision that let the step through covers them; the agent gets the new address. A page restored from the back-forward cache or a prerendered page Chrome activates is decided right after it shows, like any other page load: allowed by your mode or a saved allow it stays, otherwise you are asked, and a denial (or a saved deny) sends the tab back to the page before and fails the step.
+- **Some page changes cannot be paused.** In-page (SPA) route changes stay on the same site, so the decision that let the step through covers them; the agent gets the new address. A page restored from the back-forward cache or a prerendered page Chrome activates is decided right after it shows, like any other page load: allowed by your mode or a saved allow it stays, otherwise you are asked, and a denial (or a saved deny) sends the tab back to the page before and fails the step. If the page changes just after the step returned, the next step in that tab that can change the page waits for that decision first, and a denial fails it before it runs.
 - **iframes are not inspected.** Snapshots skip their content (and say how many there are); sub-frame loads are not paused.
 - **Your own navigation in the acting tab** during the 1.5 seconds after an agent action is treated as the agent's and asked too.
 - **Late new tabs.** A tab Chrome adds to the group more than 2 seconds after a group tab opened it, with no action running, stays in the group.
