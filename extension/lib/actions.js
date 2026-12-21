@@ -65,8 +65,8 @@ const oneFile = (what, count) => `${what} takes one file, but ${count} were give
  * @typedef {{url: string, title: string, urlChanged: boolean, newTabs?: NewTab[], risk?: Verdict}} ActionResult
  *   `risk` is set when the action loaded a page that looks risky
  * @typedef {{
- *   begin: (tabId: number, options?: {allowedUrl?: string}) => Promise<void>,
- *   end: (tabId: number) => void,
+ *   begin: (tabId: number, options?: {allowedUrl?: string}) => Promise<unknown>,
+ *   end: (tabId: number, window?: unknown) => void,
  *   drain: (tabId: number) => Promise<NewTab[] | void>,
  *   stop: () => Promise<void>,
  * }} ActionsGuard the navigation guard (navguard.js)
@@ -887,7 +887,15 @@ export class Actions {
 	async guarded(run, tabId, options, task) {
 		// After any approval wait: a tab that left the group is not touched again.
 		await this.member(run, tabId);
-		await this.step(run, this.guard.begin(tabId, options));
+		// begin can wait for a late page-change decision; STOPped meanwhile, the
+		// window it opens later is ended here, or interception would stay on.
+		const begun = this.guard.begin(tabId, options);
+		try {
+			await this.step(run, begun);
+		} catch (error) {
+			begun.then((window) => this.guard.end(tabId, window), () => {});
+			throw error;
+		}
 		try {
 			return await task();
 		} finally {

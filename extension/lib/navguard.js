@@ -6,7 +6,9 @@
 // Same-document changes (pushState, in-page routes) never leave the site, so
 // the verdict for the step that caused them already holds. A new main-frame
 // document that still skipped Fetch (back-forward cache, prerender) gets the
-// same decision afterwards; denied, the tab is sent back. A tab opened by the action (target=_blank, window.open,
+// same decision afterwards; denied, the tab is sent back. A decision that
+// outlives its action (made in the grace period) is settled before the tab's
+// next action starts, and its denial fails that action. A tab opened by the action (target=_blank, window.open,
 // middle click) is kept out of the group until the same decision admits it,
 // otherwise closed; one a group tab opens later is just taken out. With one
 // group per session, `opened` looks up the opener's group. In an incognito
@@ -32,14 +34,15 @@ const LATE_GROUP_MS = 2000;
  * @typedef {{kind: "navigate" | "open" | "action", title: string, detail: string, url: string, reason: string, level?: string, remember?: {site: string, category: string}}} ApprovalRequest
  *   `remember` (remember mode only) lets the user save the answer for that site and category
  * @typedef {{
- *   urls: Set<string>, passed: Set<string>, requests: Set<string>, networks: Set<string>, denied: Error | undefined,
- * }} Act one action: URLs the user approved, URLs let through, and the request and network ids of allowed loads (their redirects are covered)
+ *   urls: Set<string>, passed: Set<string>, requests: Set<string>, networks: Set<string>, denied: Error | undefined, ended: boolean,
+ * }} Act one action: URLs the user approved, URLs let through, and the request and network ids of allowed loads (their redirects are covered);
+ *   `ended` once drain reported its denial or its action ended, so a later one goes to the next action
  * @typedef {{tabId: number, url: string, added: boolean}} NewTab a tab the action opened and whether it joined the group
  * @typedef {{
  *   depth: number, mainFrame: string | undefined, url: string, act: Act, timer: ReturnType<typeof setTimeout> | undefined,
  *   queue: Promise<unknown>, pending: Set<Promise<unknown>>, loads: Promise<unknown>[], newTabs: NewTab[],
- *   allowed: string, stopped: boolean, abort: () => void, aborted: Promise<false>,
- * }} Window
+ *   allowed: string, stopped: boolean, abort: () => void, aborted: Promise<false>, opening: number,
+ * }} Window `opening` counts begins still setting up, so the grace close keeps the window
  * @typedef {{
  *   hold: (tabId: number) => Promise<void>,
  *   admit: (tabId: number) => Promise<void>,
@@ -67,7 +70,7 @@ function withoutHash(url) {
 }
 
 /** @returns {Act} */
-const newAct = () => ({ urls: new Set(), passed: new Set(), requests: new Set(), networks: new Set(), denied: undefined });
+const newAct = () => ({ urls: new Set(), passed: new Set(), requests: new Set(), networks: new Set(), denied: undefined, ended: false });
 
 export class NavGuard {
 	/**
@@ -103,6 +106,8 @@ export class NavGuard {
 		this.lateTabs = new Map();
 		/** @type {Map<number, OpenedTabs>} undecided new tabs and the group that holds them */
 		this.holders = new Map();
+		/** @type {Map<number, Error>} denied page changes decided after their action returned, for the tab's next action */
+		this.late = new Map();
 		this.cdp.on("Fetch.requestPaused", (tabId, params) => this.paused(tabId, params));
 		this.cdp.on("Page.frameNavigated", (tabId, params) => {
 			if (params?.frame?.parentId === undefined && !params?.frame?.unreachableUrl) this.navigated(tabId, params?.frame?.id, String(params?.frame?.url ?? ""), false);
@@ -113,9 +118,12 @@ export class NavGuard {
 	/**
 	 * Starts an action window on `tabId`: agent-caused document loads are paused
 	 * from now until shortly after `end`. `allowedUrl` was already approved (or
-	 * needs no approval) and is let through.
+	 * needs no approval) and is let through. A decision still pending from the
+	 * last action is settled first; if it denied a page change after that action
+	 * returned, this action fails before it starts.
 	 * @param {number} tabId
 	 * @param {{allowedUrl?: string}} [options]
+	 * @returns {Promise<Window>} the window, for end
 	 */
 	async begin(tabId, options = {}) {
 		let state = this.windows.get(tabId);
@@ -127,13 +135,23 @@ export class NavGuard {
 			const aborted = new Promise((resolve) => (abort = () => resolve(false)));
 			state = {
 				depth: 0, mainFrame: undefined, url: "", act: newAct(), timer: undefined, queue: Promise.resolve(), pending: new Set(), loads: [], newTabs: [],
-				allowed: "", stopped: false, abort, aborted,
+				allowed: "", stopped: false, abort, aborted, opening: 0,
 			};
 			this.windows.set(tabId, state);
 		}
 		clearTimeout(state.timer);
 		if (state.depth === 0) {
+			state.opening++;
 			try {
+				// The last action's decisions and its loads back finish under its own act,
+				// so this action starts on the page that was kept.
+				await this.settled(state);
+				if (state.stopped) throw new Error("The navigation guard was stopped.");
+				const late = this.late.get(tabId);
+				this.late.delete(tabId);
+				if (late) throw new Error(`${late.message} This happened after the previous action returned, so this action did not run.`);
+				// From here a page change belongs to this action, even during the setup below.
+				state.act = newAct();
 				const { frameTree } = await this.cdp.send(tabId, "Page.getFrameTree");
 				state.mainFrame = frameTree.frame.id;
 				state.url = withoutHash(String(frameTree.frame.url ?? ""));
@@ -146,21 +164,33 @@ export class NavGuard {
 			} catch (error) {
 				// Count the window only once it is set up, so a failure leaves nothing behind.
 				if (state.depth === 0) {
-					if (created) this.windows.delete(tabId);
-					else state.timer = setTimeout(() => void this.close(tabId, /** @type {Window} */ (state)), this.graceMs);
+					// A denial decided during the failed setup goes to the next action.
+					if (state.act.denied && !state.stopped) this.late.set(tabId, state.act.denied);
+					state.act.denied = undefined;
+					state.act.ended = true;
+					if (created) {
+						if (this.windows.get(tabId) === state) this.windows.delete(tabId);
+					} else state.timer = setTimeout(() => void this.close(tabId, /** @type {Window} */ (state)), this.graceMs);
 				}
 				throw error;
+			} finally {
+				state.opening--;
 			}
-			state.act = newAct();
 		}
 		state.depth++;
 		if (options.allowedUrl) state.act.urls.add(withoutHash(options.allowedUrl));
+		return state;
 	}
 
-	/** @param {number} tabId */
-	end(tabId) {
+	/**
+	 * @param {number} tabId
+	 * @param {unknown} [window] what begin returned: a window that was replaced meanwhile is left alone
+	 */
+	end(tabId, window) {
 		const state = this.windows.get(tabId);
-		if (!state || --state.depth > 0) return;
+		if (!state || (window !== undefined && window !== state) || --state.depth > 0) return;
+		// A later decision about this action's page changes goes to the next action.
+		state.act.ended = true;
 		state.timer = setTimeout(() => void this.close(tabId, state), this.graceMs);
 	}
 
@@ -178,6 +208,8 @@ export class NavGuard {
 		const newTabs = state.newTabs.splice(0);
 		const denied = state.act.denied;
 		state.act.denied = undefined;
+		// A later decision about this action's page changes goes to the next action.
+		state.act.ended = true;
 		if (denied) throw denied;
 		return newTabs;
 	}
@@ -253,7 +285,27 @@ export class NavGuard {
 			act.passed.add(withoutHash(url));
 			state.allowed = withoutHash(url);
 		}
-		else if (!state.stopped) this.sendBack(tabId, state, act, back);
+		else if (!state.stopped) {
+			this.sendBack(tabId, state, act, back);
+			// Its action already reported or ended: the tab's next action reports it.
+			if (act.denied && act.ended) {
+				this.late.set(tabId, act.denied);
+				act.denied = undefined;
+			}
+		}
+	}
+
+	/**
+	 * Waits for the window's pending decisions and the loads they started,
+	 * consuming the loads. Only between actions (depth 0): a running action's
+	 * drain owns its loads.
+	 * @param {Window} state
+	 */
+	async settled(state) {
+		while (state.pending.size || state.loads.length) {
+			await Promise.allSettled([...state.pending]);
+			await Promise.allSettled(state.loads.splice(0));
+		}
 	}
 
 	/**
@@ -441,7 +493,9 @@ export class NavGuard {
 	 */
 	async close(tabId, state) {
 		await Promise.allSettled([...state.pending]);
-		if (state.depth > 0 || this.windows.get(tabId) !== state) return;
+		// A load back a late denial started is still checked under this window.
+		await Promise.allSettled([...state.loads]);
+		if (state.depth > 0 || state.opening > 0 || this.windows.get(tabId) !== state) return;
 		this.windows.delete(tabId);
 		await this.disable(tabId);
 	}
