@@ -1,5 +1,5 @@
 // Draws the real overlay (the expression the extension evaluates in a tab)
-// with the cursor on the Subscribe button, as during a click.
+// with the cursor on the Place order button, as during a click.
 import { overlayExpression } from "../../extension/lib/overlay.js";
 import { WAITING_LABEL } from "../../extension/lib/policy.js";
 
@@ -9,7 +9,7 @@ CSSStyleSheet.prototype.replaceSync = function (text) {
 	return replaceSync.call(this, `${text}\n.cursor, .highlight { transition: none !important; }`);
 };
 
-const button = /** @type {HTMLElement} */ (document.getElementById("subscribe"));
+const button = /** @type {HTMLElement} */ (document.getElementById("target"));
 // The same label actions.js builds for a click on a named element.
 const label = location.search === "?waiting" ? WAITING_LABEL : `Click · ${JSON.stringify(button.innerText)}`;
 

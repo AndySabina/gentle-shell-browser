@@ -104,7 +104,7 @@ Updates are automatic from then on: when the extension connects with another bui
 
 While the agent works in a tab, you see what it does: a pink frame, a cursor that glides to the target, a label for each step and a **STOP** button. Your own mouse never moves, and the agent works in background tabs, so you keep browsing in yours. Only `browser_act` `activate` brings one of its tabs to the front of its window, for a screenshot.
 
-![The agent about to click "Subscribe" on a demo page: pink frame, ghost cursor on the button, the label Click · "Subscribe" and the STOP banner](docs/images/overlay.png)
+![The agent about to click "Place order" on a demo coffee shop: pink frame, ghost cursor on the button, the label Click · "Place order" and the STOP banner](docs/images/overlay.png)
 
 The extension popup shows how many sessions are connected, the On/Off switch, the permission mode and STOP:
 

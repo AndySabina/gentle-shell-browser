@@ -198,18 +198,18 @@ Each element is one short line, such as `[e12] button "Subscribe"`, plus a field
 
 Before every click, typing, key press or scroll, the cursor glides to the target and a label says what comes next. Your real mouse never moves.
 
-![The Example Store demo page while Gentle Shell controls it: a pink frame around the page, the banner "Gentle Shell is controlling this tab" with a STOP button, and the pink cursor on the highlighted Subscribe button with the label Click · "Subscribe"](images/overlay.png)
+![The Example Coffee demo page while Gentle Shell controls it: a pink frame around the page, the banner "Gentle Shell is controlling this tab" with a STOP button, and the pink cursor on the highlighted Place order button with the label Click · "Place order"](images/overlay.png)
 
 | Part | Meaning |
 |------|---------|
 | Pink frame around the page | Gentle Shell controls this tab right now. |
 | Banner at the top with **STOP** | Stops this session's work at once. |
 | Pink cursor and highlighted box | The element it is about to act on. |
-| Label next to the cursor | The action, for example `Click · "Subscribe"`, `Type · "Email"`, `Key · Enter` or `Scroll ↓`. |
+| Label next to the cursor | The action, for example `Click · "Place order"`, `Type · "Email"`, `Key · Enter` or `Scroll ↓`. |
 
 When the step needs your approval, the label changes and the cursor waits on the target until you answer in the terminal:
 
-![The same page with the cursor on the Subscribe button and the label "Waiting for your approval in Gentle Shell…"](images/overlay-waiting.png)
+![The same page with the cursor on the Place order button and the label "Waiting for your approval in Gentle Shell…"](images/overlay-waiting.png)
 
 The prompt appears in the terminal of the session that owns the tab, which may not be the pane you are looking at. The agent waits for your answer for up to 5 minutes. If the prompt is left unanswered, or you press Esc to interrupt the agent, the step is cancelled in Chrome: the prompt closes as a denial, and that session's queued steps fail rather than run later or hold up other steps.
 
